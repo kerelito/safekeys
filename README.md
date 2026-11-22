@@ -22,7 +22,7 @@ W praktyce aktualny kod rozwiazuje kilka problemow naraz:
 Wazna uwaga o aktualnym etapie firmware:
 
 - backend i panel obsluguja logiczne akcje otwierania skrytek,
-- aktywny firmware w `hardware/safekeys/src/main.cpp` steruje fizycznymi zamkami przez 4-kanalowy modul relay,
+- aktywny firmware w `hardware/safekeys/src/main.cpp` steruje trzema zamkami przez kanaly 1-3 modulu relay,
 - wszystkie sciezki otwarcia w firmware koncza sie nieblokujacym impulsem relay opartym o `millis()`.
 
 ## Glowne funkcjonalnosci
@@ -53,7 +53,7 @@ Wazna uwaga o aktualnym etapie firmware:
 - obsluga klawiatury 4x4,
 - obsluga 4 czytnikow RFID RC522: 3 skrytkowych i 1 master,
 - obsluga paska ARGB WS2812B jako interfejsu statusu,
-- sterowanie 4-kanalowym modulem relay dla zamkow skrytek,
+- sterowanie trzema kanalami modulu relay dla zamkow skrytek,
 - opcjonalna obsluga wejsc stanu drzwi / zamka w firmware,
 - opcjonalna integracja Discord: slash commands i powiadomienia o logach.
 
@@ -62,7 +62,7 @@ Wazna uwaga o aktualnym etapie firmware:
 - aktualnie serwowany panel to statyczny frontend z `software/public`, nie kompletny pipeline React/Vite,
 - w repo jest katalog `software/dist`, ale backend go nie serwuje i nie ma aktualnego skryptu build odtwarzajacego ten artefakt,
 - firmware w `hardware/safekeys/src/main.cpp` ma wpisane stale konfiguracyjne WiFi i backendu bezposrednio w kodzie,
-- logika statusow nadal operuje na 3 skrytkach `1..3`, mimo ze warstwa relay ma przygotowany 4. kanal jako future use.
+- logika statusow i sterowanie relay operuja na 3 skrytkach `1..3`.
 
 ### Planned / TODO
 
@@ -404,7 +404,7 @@ Srodowisko builda:
 - pasek ARGB WS2812B,
 - 3 czytniki RFID RC522 dla skrytek,
 - 1 czytnik RFID RC522 master,
-- 4-kanalowy modul relay sterujacy zamkami,
+- modul relay z wykorzystanymi kanalami 1-3,
 - opcjonalne wejscia `doorClosed` i `lockClosed` dla 3 skrytek,
 - dioda statusowa LED,
 - WiFi,
@@ -431,19 +431,21 @@ Pinout glownego firmware da sie odczytac bezposrednio z `hardware/safekeys/src/m
 | Relay locker 1 | `27` |
 | Relay locker 2 | `26` |
 | Relay locker 3 | `25` |
-| Relay locker 4 | `33` |
+| Kontaktron drzwi skrytka 1 | `33` |
+| Kontaktron drzwi skrytka 2 | `19` |
+| Kontaktron drzwi skrytka 3 | `23` |
 | LED na skrytke | `10` |
 | LED skrytka 1 / 2 / 3 | `1-10`, `12-21`, `23-32` |
 | LED separatory / nieprzypisane | `0`, `11`, `22`, `33`, `34` |
-| SPI SCK dla RC522 | `14` |
-| SPI MISO dla RC522 | `12` |
-| SPI MOSI dla RC522 | `13` |
-| RC522 RST | `15` |
-| RC522 skrytka 1 SS | `5` |
-| RC522 skrytka 2 SS | `16` |
-| RC522 skrytka 3 SS | `17` |
+| SPI SCK dla RC522 | `18` |
+| SPI MISO dla RC522 | `16` |
+| SPI MOSI dla RC522 | `17` |
+| RC522 RST | `5` |
+| RC522 skrytka 1 SS | `14` |
+| RC522 skrytka 2 SS | `13` |
+| RC522 skrytka 3 SS | `15` |
 | RC522 master SS | `32` |
-| Wejscie `doorClosed` skrytka 1 | `18` |
+| Wejscie `doorClosed` skrytka 1 | `33` |
 | Wejscie `lockClosed` skrytka 1 | `19` |
 | Wejscie `doorClosed` skrytka 2 | `23` |
 | Wejscie `lockClosed` skrytka 2 | `25` |
@@ -453,6 +455,8 @@ Pinout glownego firmware da sie odczytac bezposrednio z `hardware/safekeys/src/m
 Uwaga:
 
 - wejscia stanu drzwi / zamka sa zdefiniowane, ale ich obsluga jest domyslnie wylaczona przez `ENABLE_LOCKER_SWITCH_INPUTS = false`,
+- kontaktrony drzwi sa wlaczone (`ENABLE_DOOR_SENSORS = true`) i uzywaja `INPUT_PULLUP` na GPIO33/19/23,
+- kanal IN4 modulu relay nie jest sterowany i nie moze byc podlaczony do GPIO33,
 - aktualna mapa relay koliduje ze starymi opcjonalnymi wejsciami `doorClosed/lockClosed` na `GPIO25/GPIO26/GPIO27`, wiec tych wejsc nie nalezy uzywac rownolegle bez zmiany pinow.
 
 ### Relay / Lock wiring
@@ -462,7 +466,7 @@ Uwaga:
 - Relay IN1 -> `GPIO27`
 - Relay IN2 -> `GPIO26`
 - Relay IN3 -> `GPIO25`
-- Relay IN4 -> `GPIO33`
+- Relay IN4 -> niepodlaczony (GPIO33 jest kontaktronem skrytki 1)
 - `12V+` -> `COM` przelacznika relay
 - `NO` relay -> `+` zamka
 - `-` zamka -> `GND 12V`

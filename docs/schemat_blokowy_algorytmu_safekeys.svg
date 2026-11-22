@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1460" viewBox="0 0 1800 1460" role="img" aria-labelledby="title desc">
+<title id="title">Schemat blokowy algorytmu SafeKeys</title>
+<desc id="desc">Inicjalizacja ESP32, cykliczna obsługa kodu, tagów RFID, poleceń panelu oraz raportowanie stanu trzech skrytek.</desc>
+<defs><marker id="arr" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L10 5 L0 10 z" fill="#526a79"/></marker></defs>
+<rect width="1800" height="1460" fill="#f6f9fb"/>
+<text x="90" y="74" font-family="Arial, sans-serif" font-size="38" font-weight="700" fill="#123045">SafeKeys | schemat blokowy algorytmu</text>
+<text x="90" y="112" font-family="Arial, sans-serif" font-size="20" fill="#526a79">Aktywny firmware ESP32 · 3 skrytki · stan kodu: 17.11.2026</text>
+<g font-family="Arial, sans-serif">
+<rect x="720" y="145" width="360" height="56" rx="28" fill="#eaf6f5" stroke="#087f8c" stroke-width="2"/><text text-anchor="middle" font-size="22" font-weight="600" fill="#183244"><tspan x="900.0" y="180.0">START</tspan></text>
+<path d="M900 201 L900 226" fill="none" stroke="#526a79" stroke-width="2.5" marker-end="url(#arr)"/>
+<rect x="475" y="226" width="850" height="105" rx="15" fill="#eaf2f8" stroke="#4e84a8" stroke-width="2"/><text text-anchor="middle" font-size="20" font-weight="600" fill="#183244"><tspan x="900.0" y="272.5">Inicjalizacja: przekaźniki OFF, I²C, WS2812B, RFID,</tspan><tspan x="900.0" y="298.5">czujniki drzwi, Wi‑Fi, kolejki i zadanie sieciowe</tspan></text>
+<path d="M900 331 L900 356" fill="none" stroke="#526a79" stroke-width="2.5" marker-end="url(#arr)"/>
+<rect x="475" y="356" width="850" height="77" rx="15" fill="#eaf6f5" stroke="#087f8c" stroke-width="2"/><text text-anchor="middle" font-size="20" font-weight="600" fill="#183244"><tspan x="900.0" y="401.5">PĘTLA: odczyt wejść + obsługa sieci + LED + zegary</tspan></text>
+<path d="M900 433 V461 H230 V482 M900 461 H680 V482 M900 461 H1120 V482 M900 461 H1570 V482" fill="none" stroke="#526a79" stroke-width="2.5" marker-end="url(#arr)"/>
+<rect x="60" y="482" width="340" height="750" rx="18" fill="#dcefee" opacity="0.45"/>
+<text x="230.0" y="524" text-anchor="middle" font-size="19" font-weight="700" fill="#123045">KOD Z KLAWIATURY</text>
+<rect x="505" y="482" width="340" height="750" rx="18" fill="#e5eef5" opacity="0.45"/>
+<text x="675.0" y="524" text-anchor="middle" font-size="19" font-weight="700" fill="#123045">RFID MASTER</text>
+<rect x="950" y="482" width="340" height="750" rx="18" fill="#f9ead1" opacity="0.45"/>
+<text x="1120.0" y="524" text-anchor="middle" font-size="19" font-weight="700" fill="#123045">POLECENIA Z PANELU</text>
+<rect x="1395" y="482" width="340" height="750" rx="18" fill="#e5eef5" opacity="0.45"/>
+<text x="1565.0" y="524" text-anchor="middle" font-size="19" font-weight="700" fill="#123045">MONITORING SKRYTEK</text>
+<rect x="82" y="553" width="296" height="64" rx="15" fill="#ffffff" stroke="#c7d7df" stroke-width="2"/><text text-anchor="middle" font-size="20" font-weight="600" fill="#183244"><tspan x="230.0" y="592.0">Wprowadź 4 cyfry i #</tspan></text>
+<path d="M230 617 L230 650" fill="none" stroke="#526a79" stroke-width="2.5" marker-end="url(#arr)"/>
+<polygon points="230,650.0 367.5,705 230,760.0 92.5,705" fill="#eaf6f5" stroke="#087f8c" stroke-width="2"/><text text-anchor="middle" font-size="18" font-weight="600" fill="#183244"><tspan x="230" y="700">Limit lub weryfikacja</tspan><tspan x="230" y="724">w toku?</tspan></text>
+<path d="M230 760 L230 792" fill="none" stroke="#526a79" stroke-width="2.5" marker-end="url(#arr)"/><text x="238" y="782" font-size="16" fill="#526a79">nie</text>
+<rect x="82" y="792" width="296" height="68" rx="15" fill="#eaf2f8" stroke="#4e84a8" stroke-width="2"/><text text-anchor="middle" font-size="20" font-weight="600" fill="#183244"><tspan x="230.0" y="820.0">Wyślij code.verify</tspan><tspan x="230.0" y="846.0">(WS / HTTPS)</tspan></text>
+<path d="M230 860 L230 892" fill="none" stroke="#526a79" stroke-width="2.5" marker-end="url(#arr)"/>
+<polygon points="230,892.0 367.5,947 230,1002.0 92.5,947" fill="#eaf6f5" stroke="#087f8c" stroke-width="2"/><text text-anchor="middle" font-size="18" font-weight="600" fill="#183244"><tspan x="230" y="954">Kod poprawny?</tspan></text>
+<path d="M230 1002 L230 1031" fill="none" stroke="#526a79" stroke-width="2.5" marker-end="url(#arr)"/><text x="239" y="1023" font-size="16" fill="#526a79">tak</text>
+<rect x="82" y="1031" width="296" height="75" rx="15" fill="#eaf6f5" stroke="#087f8c" stroke-width="2"/><text text-anchor="middle" font-size="20" font-weight="600" fill="#183244"><tspan x="230.0" y="1062.5">Otwórz właściwą skrytkę</tspan><tspan x="230.0" y="1088.5">impulsem przekaźnika</tspan></text>
+<path d="M230 1106 L230 1134" fill="none" stroke="#526a79" stroke-width="2.5" marker-end="url(#arr)"/>
+<rect x="82" y="1134" width="296" height="60" rx="15" fill="#eaf2f8" stroke="#4e84a8" stroke-width="2"/><text text-anchor="middle" font-size="18" font-weight="600" fill="#183244"><tspan x="230.0" y="1171.0">LED: sukces / błąd</tspan></text>
+<path d="M92 705 H72 V1130 H82 M92 947 H72 V1164 H82" fill="none" stroke="#ac4c45" stroke-width="2.3" marker-end="url(#arr)"/>
+<text x="70" y="690" font-size="16" fill="#ac4c45">tak</text>
+<text x="70" y="935" font-size="16" fill="#ac4c45">nie</text>
+<rect x="527" y="553" width="296" height="64" rx="15" fill="#eaf2f8" stroke="#4e84a8" stroke-width="2"/><text text-anchor="middle" font-size="20" font-weight="600" fill="#183244"><tspan x="675.0" y="579.0">Odczytaj tag w</tspan><tspan x="675.0" y="605.0">czytniku master</tspan></text>
+<path d="M675 617 L675 651" fill="none" stroke="#526a79" stroke-width="2.5" marker-end="url(#arr)"/>
+<rect x="527" y="651" width="296" height="68" rx="15" fill="#eaf2f8" stroke="#4e84a8" stroke-width="2"/><text text-anchor="middle" font-size="20" font-weight="600" fill="#183244"><tspan x="675.0" y="679.0">Wyślij tag.verify</tspan><tspan x="675.0" y="705.0">(WS / HTTPS)</tspan></text>
+<path d="M675 719 L675 748" fill="none" stroke="#526a79" stroke-width="2.5" marker-end="url(#arr)"/>
+<polygon points="675,748.0 812.5,803 675,858.0 537.5,803" fill="#eaf6f5" stroke="#087f8c" stroke-width="2"/><text text-anchor="middle" font-size="18" font-weight="600" fill="#183244"><tspan x="675" y="810">Wynik backendu?</tspan></text>
+<path d="M675 858 L675 894" fill="none" stroke="#526a79" stroke-width="2.5" marker-end="url(#arr)"/>
+<rect x="527" y="894" width="296" height="86" rx="15" fill="#eaf6f5" stroke="#087f8c" stroke-width="2"/><text text-anchor="middle" font-size="20" font-weight="600" fill="#183244"><tspan x="675.0" y="931.0">Dostęp: wybierz 1–3 lub #</tspan><tspan x="675.0" y="957.0">* anuluje sesję</tspan></text>
+<path d="M675 980 L675 1015" fill="none" stroke="#526a79" stroke-width="2.5" marker-end="url(#arr)"/>
+<rect x="527" y="1015" width="296" height="91" rx="15" fill="#eaf6f5" stroke="#087f8c" stroke-width="2"/><text text-anchor="middle" font-size="20" font-weight="600" fill="#183244"><tspan x="675.0" y="1054.5">Sprawdź maskę uprawnień</tspan><tspan x="675.0" y="1080.5">i otwórz wybrane zamki</tspan></text>
+<path d="M675 1106 L675 1134" fill="none" stroke="#526a79" stroke-width="2.5" marker-end="url(#arr)"/>
+<rect x="527" y="1134" width="296" height="60" rx="15" fill="#eaf2f8" stroke="#4e84a8" stroke-width="2"/><text text-anchor="middle" font-size="18" font-weight="600" fill="#183244"><tspan x="675.0" y="1171.0">LED: wybór / odmowa</tspan></text>
+<path d="M538 803 H518 V1164 H527" fill="none" stroke="#ac4c45" stroke-width="2.3" marker-end="url(#arr)"/>
+<text x="512" y="790" font-size="16" fill="#ac4c45">odmowa</text>
+<path d="M812 803 H900 V947 H972" fill="none" stroke="#9a6209" stroke-width="2.3" marker-end="url(#arr)"/>
+<text x="845" y="781" font-size="16" fill="#9a6209">tag zwracany → RETURN_ITEM</text>
+<rect x="972" y="553" width="296" height="68" rx="15" fill="#eaf2f8" stroke="#4e84a8" stroke-width="2"/><text text-anchor="middle" font-size="20" font-weight="600" fill="#183244"><tspan x="1120.0" y="581.0">Odbierz komendę</tspan><tspan x="1120.0" y="607.0">WS lub polling HTTPS</tspan></text>
+<path d="M1120 621 L1120 653" fill="none" stroke="#526a79" stroke-width="2.5" marker-end="url(#arr)"/>
+<polygon points="1120,653.0 1257.5,708 1120,763.0 982.5,708" fill="#fff5e3" stroke="#9a6209" stroke-width="2"/><text text-anchor="middle" font-size="18" font-weight="600" fill="#183244"><tspan x="1120" y="715">Typ komendy?</tspan></text>
+<path d="M1120 763 L1120 793" fill="none" stroke="#526a79" stroke-width="2.5" marker-end="url(#arr)"/>
+<rect x="972" y="793" width="296" height="86" rx="15" fill="#fff5e3" stroke="#9a6209" stroke-width="2"/><text text-anchor="middle" font-size="17" font-weight="600" fill="#183244"><tspan x="1120.0" y="830.0">OPEN / RELEASE_ALL: zamki</tspan><tspan x="1120.0" y="856.0">ASSIGN_RFID_TAG: zapis</tspan></text>
+<rect x="972" y="907" width="296" height="80" rx="15" fill="#fff5e3" stroke="#9a6209" stroke-width="2"/><text text-anchor="middle" font-size="18" font-weight="600" fill="#183244"><tspan x="1120.0" y="941.0">RETURN_ITEM → otwórz</tspan><tspan x="1120.0" y="967.0">przypisaną skrytkę</tspan></text>
+<path d="M1120 987 L1120 1015" fill="none" stroke="#526a79" stroke-width="2.5" marker-end="url(#arr)"/>
+<polygon points="1120,1015.0 1257.5,1070 1120,1125.0 982.5,1070" fill="#fff5e3" stroke="#9a6209" stroke-width="2"/><text text-anchor="middle" font-size="18" font-weight="600" fill="#183244"><tspan x="1120" y="1065">UID zgodny i drzwi</tspan><tspan x="1120" y="1089">zamknięte*?</tspan></text>
+<rect x="972" y="1141" width="296" height="64" rx="15" fill="#eaf2f8" stroke="#4e84a8" stroke-width="2"/><text text-anchor="middle" font-size="16" font-weight="600" fill="#183244"><tspan x="1120.0" y="1167.0">Potwierdź wynik komendy</tspan><tspan x="1120.0" y="1193.0">zwrot: sukces / błąd / timeout</tspan></text>
+<path d="M982 708 H948 V947 H972" fill="none" stroke="#9a6209" stroke-width="2.3" marker-end="url(#arr)"/>
+<text x="950" y="695" font-size="16" fill="#9a6209">zwrot</text>
+<path d="M1268 836 H1320 V1173 H1268" fill="none" stroke="#9a6209" stroke-width="2.3" marker-end="url(#arr)"/>
+<path d="M1120 1125 V1141" fill="none" stroke="#526a79" stroke-width="2.3" marker-end="url(#arr)"/>
+<text x="1253" y="1095" font-size="15" fill="#526a79">tak / nie</text>
+<rect x="1417" y="553" width="296" height="81" rx="15" fill="#eaf2f8" stroke="#4e84a8" stroke-width="2"/><text text-anchor="middle" font-size="18" font-weight="600" fill="#183244"><tspan x="1565.0" y="587.5">Skan 3 RC522 i czujników</tspan><tspan x="1565.0" y="613.5">drzwi; filtruj drgania</tspan></text>
+<path d="M1565 634 L1565 666" fill="none" stroke="#526a79" stroke-width="2.5" marker-end="url(#arr)"/>
+<polygon points="1565,666.0 1702.5,721 1565,776.0 1427.5,721" fill="#eaf6f5" stroke="#087f8c" stroke-width="2"/><text text-anchor="middle" font-size="18" font-weight="600" fill="#183244"><tspan x="1565" y="728">Zmiana stanu?</tspan></text>
+<path d="M1565 776 L1565 808" fill="none" stroke="#526a79" stroke-width="2.5" marker-end="url(#arr)"/><text x="1575" y="798" font-size="16" fill="#526a79">tak</text>
+<rect x="1417" y="808" width="296" height="84" rx="15" fill="#eaf2f8" stroke="#4e84a8" stroke-width="2"/><text text-anchor="middle" font-size="20" font-weight="600" fill="#183244"><tspan x="1565.0" y="844.0">Wyślij state.batch</tspan><tspan x="1565.0" y="870.0">pełny / różnicowy</tspan></text>
+<path d="M1565 892 L1565 924" fill="none" stroke="#526a79" stroke-width="2.5" marker-end="url(#arr)"/>
+<rect x="1417" y="924" width="296" height="84" rx="15" fill="#eaf2f8" stroke="#4e84a8" stroke-width="2"/><text text-anchor="middle" font-size="20" font-weight="600" fill="#183244"><tspan x="1565.0" y="960.0">Backend zapisuje stan / logi;</tspan><tspan x="1565.0" y="986.0">ESP32 aktualizuje LED</tspan></text>
+<path d="M1565 1008 L1565 1040" fill="none" stroke="#526a79" stroke-width="2.5" marker-end="url(#arr)"/>
+<rect x="1417" y="1040" width="296" height="86" rx="15" fill="#eaf2f8" stroke="#4e84a8" stroke-width="2"/><text text-anchor="middle" font-size="20" font-weight="600" fill="#183244"><tspan x="1565.0" y="1077.0">Heartbeat, synchronizacja</tspan><tspan x="1565.0" y="1103.0">i ponowienie po błędzie</tspan></text>
+<path d="M1702 721 H1726 V1083 H1713" fill="none" stroke="#526a79" stroke-width="2.3" marker-end="url(#arr)"/>
+<text x="1704" y="708" font-size="16" fill="#526a79">nie</text>
+<path d="M230 1194 V1264 H900 M675 1194 V1264 H900 M1120 1205 V1264 H900 M1565 1126 V1264 H900" fill="none" stroke="#526a79" stroke-width="2.3"/>
+<rect x="690" y="1264" width="420" height="66" rx="15" fill="#eaf6f5" stroke="#087f8c" stroke-width="2"/><text text-anchor="middle" font-size="21" font-weight="600" fill="#183244"><tspan x="900.0" y="1304.0">Powrót do pętli głównej</tspan></text>
+<path d="M690 1297 H446 V395 H475" fill="none" stroke="#526a79" stroke-width="2.3" stroke-dasharray="9 7" marker-end="url(#arr)"/>
+<text x="90" y="1385" font-size="18" fill="#526a79">* Warunek zamknięcia drzwi obowiązuje tylko przy aktywnym czujniku i wymaganiu w komendzie zwrotu.</text>
+<text x="90" y="1418" font-size="18" fill="#526a79">Komunikacja działa przez WebSocket, z HTTPS jako ścieżką zapasową. Zadania sieciowe są kolejkowane.</text>
+</g></svg>

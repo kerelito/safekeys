@@ -66,10 +66,11 @@ static const unsigned long SERVICE_SETUP_TIMEOUT_MS = 10UL * 60UL * 1000UL;
 static const unsigned long SERVICE_WIFI_RECONNECT_DELAY_MS = 1000;
 static const unsigned long REMOTE_CONFIG_FETCH_INTERVAL_MS = 300000;
 static const unsigned long REMOTE_CONFIG_FETCH_RETRY_MS = 30000;
+static const size_t HEARTBEAT_JSON_BUFFER_SIZE = 2048;
 
 static const bool ENABLE_KEYPAD = true;
 static const bool ENABLE_LOCKER_SWITCH_INPUTS = false;
-static const bool ENABLE_DOOR_SENSORS = false;
+static const bool ENABLE_DOOR_SENSORS = true;
 static const bool DOOR_SENSOR_ACTIVE_LOW = true;
 static const bool DEBUG_RFID_VERBOSE = true;
 
@@ -88,7 +89,7 @@ static const uint8_t KEYPAD_I2C_ADDRESS = 0x20;
 static const uint8_t STRIP_PIN = 4;
 static const uint16_t TOTAL_LEDS = 35;
 static const uint8_t LOCKER_COUNT = 3;
-static const uint8_t LOCK_RELAY_COUNT = 4;
+static const uint8_t LOCK_RELAY_COUNT = 3;
 static const uint8_t LEDS_PER_LOCKER = 10;
 static const uint8_t LED_SEPARATOR_COUNT = 5;
 static const uint16_t LOCKER_LED_SEGMENT_STARTS[LOCKER_COUNT] = { 1, 12, 23 };
@@ -96,8 +97,7 @@ static const uint16_t LED_SEPARATOR_POSITIONS[LED_SEPARATOR_COUNT] = { 0, 11, 22
 static const uint8_t LOCK_RELAY_PINS[LOCK_RELAY_COUNT] = {
   27, // locker 1
   26, // locker 2
-  25, // locker 3
-  33  // locker 4
+  25  // locker 3
 };
 static const bool RELAY_ACTIVE_LOW = true;
 static const uint32_t LOCK_UNLOCK_PULSE_MS = 5000;
@@ -117,25 +117,24 @@ static const uint8_t CODE_RESULT_BLINKS = 3;
 static const uint8_t STATUS_BRIGHTNESS = 48;
 static const uint8_t EFFECT_BRIGHTNESS = 72;
 
-static const uint8_t RFID_SPI_SCK_PIN = 14;
-static const uint8_t RFID_SPI_MISO_PIN = 12;
-static const uint8_t RFID_SPI_MOSI_PIN = 13;
-static const uint8_t RFID_RST_PIN = 15;
-static const uint8_t RFID_LOCKER_SS_PINS[LOCKER_COUNT] = { 5, 16, 17 };
+static const uint8_t RFID_SPI_SCK_PIN = 18;
+static const uint8_t RFID_SPI_MISO_PIN = 16;
+static const uint8_t RFID_SPI_MOSI_PIN = 17;
+static const uint8_t RFID_RST_PIN = 5;
+static const uint8_t RFID_LOCKER_SS_PINS[LOCKER_COUNT] = { 14, 13, 15 };
 static const uint8_t RFID_MASTER_SS_PIN = 32;
-static const byte RFID_ANTENNA_GAIN = MFRC522::RxGain_max;
+static const byte RFID_ANTENNA_GAIN = MFRC522::RxGain_avg;
 
 /*
   MC-38 door sensors pin table:
-  - locker 1: GPIO18
+  - locker 1: GPIO33 (internal pull-up)
   - locker 2: GPIO19
   - locker 3: GPIO23
 
-  Reserved pins avoid the RC522 SPI/SS lines (14/12/13/15/5/16/17/32),
-  relay outputs (27/26/25/33), WS2812B data (4), I2C keypad (21/22),
-  and fragile ESP32 bootstrapping pins.
+  RFID SS on GPIO15 and common RST on GPIO5 use bootstrapping pins;
+  keep their boot levels high.
 */
-static const uint8_t DOOR_SENSOR_PINS[LOCKER_COUNT] = { 18, 19, 23 };
+static const uint8_t DOOR_SENSOR_PINS[LOCKER_COUNT] = { 33, 19, 23 };
 
 static const unsigned long WIFI_RETRY_MS = 5000;
 static const unsigned long WIFI_RETRY_MAX_MS = 60000;
@@ -493,7 +492,7 @@ struct NetworkResult {
 };
 
 static const LockerHardwareConfig LOCKERS[LOCKER_COUNT] = {
-  { { 18, true }, { 19, true } },
+  { { 33, true }, { 19, true } },
   { { 23, true }, { 25, true } },
   { { 26, true }, { 27, true } }
 };
@@ -1109,11 +1108,10 @@ void initializeLockController() {
   lockOpenAllSequence = { false, 0 };
   allLocksOff();
   Serial.printf(
-    "[LOCK] init relay pins: L1=%u L2=%u L3=%u L4=%u activeLow=%s\n",
+    "[LOCK] init relay pins: L1=%u L2=%u L3=%u activeLow=%s\n",
     LOCK_RELAY_PINS[0],
     LOCK_RELAY_PINS[1],
     LOCK_RELAY_PINS[2],
-    LOCK_RELAY_PINS[3],
     RELAY_ACTIVE_LOW ? "true" : "false"
   );
 
@@ -1288,11 +1286,10 @@ void setup() {
   Serial.printf("Keypad ready: %s\n", ENABLE_KEYPAD ? (keypadReady ? "yes" : "no") : "skipped");
   Serial.printf("ARGB strip pin: %u, leds: %u\n", STRIP_PIN, TOTAL_LEDS);
   Serial.printf("RFID SPI pins -> SCK=%u, MISO=%u, MOSI=%u, RST=%u\n", RFID_SPI_SCK_PIN, RFID_SPI_MISO_PIN, RFID_SPI_MOSI_PIN, RFID_RST_PIN);
-  Serial.printf("Lock relays -> L1=%u L2=%u L3=%u L4=%u pulse=%lums mode=%s activeLow=%s\n",
+  Serial.printf("Lock relays -> L1=%u L2=%u L3=%u pulse=%lums mode=%s activeLow=%s\n",
     LOCK_RELAY_PINS[0],
     LOCK_RELAY_PINS[1],
     LOCK_RELAY_PINS[2],
-    LOCK_RELAY_PINS[3],
     static_cast<unsigned long>(runtimeLockUnlockPulseMs),
     OPEN_LOCKS_PARALLEL ? "parallel" : "sequential",
     RELAY_ACTIVE_LOW ? "yes" : "no"
@@ -3334,8 +3331,13 @@ bool maybeQueueDeviceStateBatch(unsigned long now) {
 
     const bool retryFull = pendingStateWasFull;
     if (isDeviceWebSocketReady()) {
-      Serial.printf("[WS] state batch ack timeout for %s, keeping WebSocket transport only.\n", pendingStateMessageId);
-      pendingStateBatchSentMs = now;
+      Serial.printf("[WS] state batch ack timeout for %s, retrying over WebSocket.\n", pendingStateMessageId);
+      clearPendingStateBatch();
+      if (retryFull) {
+        requestFullStateResync("state ws ack timeout");
+        markAllLockerReportsDirty(now, false);
+      }
+      nextDeviceStateBatchAttemptMs = 0;
       if (deviceStateBatchFailureCount < 255) {
         deviceStateBatchFailureCount += 1;
       }
@@ -5109,10 +5111,13 @@ bool sendDeviceHeartbeatWs() {
   JsonObject payload = doc["payload"].to<JsonObject>();
   buildHeartbeatPayload(payload);
 
-  char body[1024];
+  char body[HEARTBEAT_JSON_BUFFER_SIZE];
   const size_t bodyLen = serializeJson(doc, body, sizeof(body));
   if (bodyLen == 0 || bodyLen >= sizeof(body)) {
-    Serial.println("[WS] heartbeat payload too large.");
+    Serial.printf("[WS] heartbeat payload too large (%u/%u bytes).\n",
+      static_cast<unsigned int>(bodyLen),
+      static_cast<unsigned int>(sizeof(body))
+    );
     return false;
   }
 
@@ -5173,16 +5178,20 @@ bool sendDeviceStateBatchWs(const NetworkJob& job) {
     return false;
   }
 
+  if (DEVICE_STATE_WS_ACK_REQUIRED) {
+    rememberPendingStateBatch(job, messageId, millis());
+  }
+
   const bool sent = sendDeviceWebSocketText(body, bodyLen);
   Serial.printf("[WS] state batch %s full=%s bytes=%u\n", sent ? "sent" : "failed", job.boolValue ? "true" : "false", static_cast<unsigned int>(bodyLen));
   if (sent) {
     panelStatusResultPending = true;
     panelStatusResultPendingStartedMs = millis();
   } else {
+    if (DEVICE_STATE_WS_ACK_REQUIRED) {
+      clearPendingStateBatch();
+    }
     forceNextStateBatchHttps = true;
-  }
-  if (sent && DEVICE_STATE_WS_ACK_REQUIRED) {
-    rememberPendingStateBatch(job, messageId, millis());
   }
   return sent;
 }
@@ -5928,8 +5937,16 @@ bool sendHeartbeat() {
   JsonObject payloadObject = payload.to<JsonObject>();
   buildHeartbeatPayload(payloadObject);
 
-  char body[1024];
+  char body[HEARTBEAT_JSON_BUFFER_SIZE];
   const size_t bodyLen = serializeJson(payload, body, sizeof(body));
+  if (bodyLen == 0 || bodyLen >= sizeof(body)) {
+    Serial.printf("Heartbeat HTTPS payload too large (%u/%u bytes).\n",
+      static_cast<unsigned int>(bodyLen),
+      static_cast<unsigned int>(sizeof(body))
+    );
+    http.end();
+    return false;
+  }
 
   const unsigned long startedAt = millis();
   const int httpCode = http.POST(reinterpret_cast<uint8_t*>(body), bodyLen);
