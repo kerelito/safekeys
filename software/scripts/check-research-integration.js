@@ -77,6 +77,34 @@ async function main() {
     await page.locator('#researchStart').click();
     await page.waitForFunction(() => typeof researchState !== 'undefined' && researchState.detail?.session?.sessionId);
     const sessionId = await page.evaluate(() => researchState.detail.session.sessionId);
+    const scenarioDetail = await page.request.get(`${base}/research/sessions/${sessionId}`).then(r => r.json());
+    assert.equal(scenarioDetail.scenarios.length, 16);
+    assert.equal(await page.locator('#researchScenarios .research-scenario').count(), 16);
+    for (const scenario of scenarioDetail.scenarios) {
+      const created = await page.request.post(`${base}/research/sessions/${sessionId}/trials`, {
+        data: { kind: 'functional', scenarioId: scenario.id }
+      });
+      assert.equal(created.status(), 201, `${scenario.id}: create`);
+      const trial = await created.json();
+      const url = `${base}/research/sessions/${sessionId}/trials/${trial.trialId}`;
+      const withoutObservation = await page.request.patch(url, {
+        data: { status: 'passed', observation: '', physicalConfirmed: true }
+      });
+      assert.equal(withoutObservation.status(), 400, `${scenario.id}: observation required`);
+      if (scenario.physical) {
+        const withoutConfirmation = await page.request.patch(url, {
+          data: { status: 'passed', observation: 'Integration: simulated observation', physicalConfirmed: false }
+        });
+        assert.equal(withoutConfirmation.status(), 400, `${scenario.id}: physical confirmation required`);
+      }
+      const saved = await page.request.patch(url, {
+        data: { status: 'passed', observation: 'Integration: simulated observation', physicalConfirmed: scenario.physical }
+      });
+      assert.equal(saved.status(), 200, `${scenario.id}: save`);
+      assert.equal((await saved.json()).status, 'passed');
+    }
+    await page.evaluate(() => loadResearch(researchId()));
+    assert.match(await page.locator('#researchSummary').innerText(), /zaliczone 16\/16/);
     for (let i = 0; i < 10; i++) {
       await json(base, '/device/research/measurement', 'POST', { deviceId, bootId, metricId: 'rfid_auth',
         correlationId: `integration-rfid-${i}`, startEvent: 'rfid_read', endEvent: 'selection_ready',
@@ -153,6 +181,16 @@ async function main() {
     for (let i = 0; i < 9; i++) await cross('panel_update', `1:${11 + i}`, i);
     for (let i = 0; i < 10; i++) await cross('return_finish', `return-session:${i}`, i);
     for (let i = 0; i < 10; i++) await cross('sync', 'sync', i);
+    const manualTrialResponse = await page.request.post(`${base}/research/sessions/${sessionId}/trials`, {
+      data: { kind: 'timing', metricId: 'sync' }
+    });
+    assert.equal(manualTrialResponse.status(), 201);
+    const manualTrial = await manualTrialResponse.json();
+    const manualTrialUrl = `${base}/research/sessions/${sessionId}/trials/${manualTrial.trialId}`;
+    assert.equal((await page.request.patch(manualTrialUrl, { data: { status: 'invalid' } })).status(), 400);
+    assert.equal((await page.request.patch(manualTrialUrl, {
+      data: { status: 'invalid', reason: 'Integration: incomplete marker pair' }
+    })).status(), 200);
     detail = await page.request.get(`${base}/research/sessions/${sessionId}`).then(r => r.json());
     for (const metric of detail.statistics) assert.equal(metric.valid, 10, `${metric.id}: ${JSON.stringify(metric)}`);
     await page.evaluate(() => loadResearch(researchId()));
@@ -164,7 +202,8 @@ async function main() {
     const rawCsv = await page.request.get(`${base}/research/sessions/${sessionId}/export/raw.csv`).then(r => r.text());
     const report = await page.request.get(`${base}/research/sessions/${sessionId}/export/report.md`).then(r => r.text());
     const svg = await page.request.get(`${base}/research/sessions/${sessionId}/export/chart.svg`).then(r => r.text());
-    assert.match(statsCsv, /"rfid_auth","Autoryzacja RFID","10","10","0","10"/);
+    assert.match(statsCsv, /"physical","rfid_auth","Autoryzacja RFID","10","10","0","10"/);
+    assert.match(svg, /Źródło: physical/);
     for (const trial of detail.trials) {
       assert.ok(rawCsv.includes(trial.trialId), `Brak próby ${trial.trialId} w raw.csv`);
       assert.ok(report.includes(trial.trialId), `Brak próby ${trial.trialId} w report.md`);

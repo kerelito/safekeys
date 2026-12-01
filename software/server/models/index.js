@@ -309,6 +309,10 @@ const DeviceStateSchema = new mongoose.Schema({
     type: Boolean,
     default: null
   },
+  masterReaderHasCard: {
+    type: Boolean,
+    default: null
+  },
   networkFailureCount: {
     type: Number,
     default: null

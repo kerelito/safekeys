@@ -1,8 +1,12 @@
 # Badania prototypu SafeKeys
 
+Szczegółowe czynności dla wszystkich W01–W10 i Z01–Z06 oraz warunek zapisu jako „zaliczony” są w [instrukcji operatora](SCENARIUSZE_BADAN.md).
+
 ## Stan gotowości
 
 Moduł, ścieżka telemetrii firmware i panel są przygotowane do badań na urządzeniu. Firmware kompiluje się, a izolowany test integracyjny z MongoDB, serwerem i Chrome zapisuje po 10 ważnych próbach każdego z sześciu rodzajów. Test integracyjny emuluje zdarzenia ESP32; nie potwierdza zachowania czujników, przekaźników ani opóźnień rzeczywistej sieci. Firmware **nie został wgrany na urządzenie**. Pierwsze pomiary fizyczne są konieczne do oceny osiągalnej niepewności i liczby prób odrzuconych.
+
+Przegląd nie daje gwarancji 100% kompletności surowej telemetrii w trudnych warunkach sieciowych: znaczniki badawcze trafiają do kolejki sieciowej ESP32 bez trwałego bufora; pełna kolejka lub nieudane wysłanie mogą zgubić znacznik. Operator powinien po każdej operacji sprawdzić powstanie próby w panelu. Brakującego zdarzenia nie wolno odtwarzać jako rzeczywistego pomiaru. Przed serią docelową należy zweryfikować tę ścieżkę na urządzeniu w warunkach Wi‑Fi stanowiska.
 
 ## Instrukcja pełnej sesji fizycznej
 
@@ -27,6 +31,10 @@ Moduł, ścieżka telemetrii firmware i panel są przygotowane do badań na urz�
 | `sync` | Otrzymanie adresu IP po utracie Wi‑Fi na ESP32 | Odświeżenie widoku po zaakceptowaniu pełnego batcha stanów skrytek i dwóch klatkach | Dwa skalibrowane zegary, ID korelacji odzyskania sieci przekazane w batchu |
 
 Wszystkie czasy i niepewności są w **milisekundach**. Firmware pobiera znaczniki z `esp_timer_get_time()` (rozdzielczość 0,001 ms). Serwer używa `performance.now()` do mapowania zdarzeń i `process.hrtime.bigint()` do osobnych czasów obsługi żądań. Przeglądarka używa `performance.now()`. Daty UTC służą do identyfikacji i kolejności prób, nie do odejmowania między urządzeniami.
+
+W firmware `v4.1-research-telemetry` połączenie TCP/TLS dla znacznika ESP32 jest zestawiane **przed** `t0` kalibracji. Jego koszt nie należy do RTT kalibracyjnego; wiek zdarzenia nadal zwiększa składnik dryftu. Wynik weryfikacji znacznika RFID jest wysyłany przed poleceniem zwrotu, aby impuls zamka został skorelowany z właściwym skanem. Starsze próby z niepewnością przekraczającą limit lub z czasem rozpoczęcia zwrotu obejmującym następny skan pozostają w danych surowych i nie należy ich przepisywać na wyniki ważne.
+
+Pole `pingMs` w starszych migawkach urządzenia oznaczało całkowity czas ostatniego żądania heartbeat, mogący obejmować TLS. Nie jest samodzielnym pomiarem opóźnienia sieci. W starszym firmware `masterReaderPresent` oznaczało obecność znacznika przy czytniku, a nie sprawność samego czytnika. Od `v4.1` firmware przekazuje osobno `masterReaderPresent` (sprawność czytnika) i `masterReaderHasCard` (obecność znacznika); dla starych sesji panel pokazuje brak danych o sprawności.
 
 ### Kalibracja i niepewność
 

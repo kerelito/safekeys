@@ -80,7 +80,7 @@ static const char* DEVICE_ID = "esp32-main";
 static const char* DEVICE_WS_HOST = "www.safekeys.pl";
 static const uint16_t DEVICE_WS_PORT = 443;
 static const uint16_t DEVICE_PROTOCOL_VERSION = 2;
-static const char* FIRMWARE_VERSION = "safekeys-esp32-v4-research-telemetry";
+static const char* FIRMWARE_VERSION = "safekeys-esp32-v4.1-research-telemetry";
 
 static const char* SERVICE_PANEL_USERNAME = SAFEKEYS_SERVICE_PANEL_USERNAME;
 static const char* SERVICE_PANEL_PASSWORD = SAFEKEYS_SERVICE_PANEL_PASSWORD;
@@ -4273,8 +4273,10 @@ void handleNetworkResult(const NetworkResult& result) {
       formatLockerMaskBinary(accessibleMask, maskText, sizeof(maskText));
 
       if (result.boolValue5) {
-        researchReturnScanMs = researchMasterScanMs;
-        copyCStringToBuffer(researchMasterCorrelation, researchReturnCorrelation, sizeof(researchReturnCorrelation));
+        if (researchMasterScanMs >= 0 && !returnSession.active) {
+          researchReturnScanMs = researchMasterScanMs;
+          copyCStringToBuffer(researchMasterCorrelation, researchReturnCorrelation, sizeof(researchReturnCorrelation));
+        }
         researchMasterScanMs = -1;
         Serial.printf("[RETURN] backend started return flow uid=%s requestId=%s\n",
           result.text1,
@@ -5127,7 +5129,8 @@ void buildHeartbeatPayload(JsonObject payload) {
   payload["freeHeap"] = ESP.getFreeHeap();
   payload["minFreeHeap"] = ESP.getMinFreeHeap();
   payload["lockersWithTags"] = lockerTagsPresent;
-  payload["masterReaderPresent"] = masterReaderRuntime.hasCard;
+  payload["masterReaderPresent"] = masterReaderHealthy;
+  payload["masterReaderHasCard"] = masterReaderRuntime.hasCard;
   payload["deviceActionsPollIntervalMs"] = deviceActionsPollIntervalMs;
   payload["heartbeatIntervalMs"] = runtimeHeartbeatIntervalMs;
   payload["lockPulseMs"] = runtimeLockUnlockPulseMs;
@@ -5849,7 +5852,15 @@ bool postResearchJson(const char* path, JsonDocument& payload, JsonDocument& res
   if (!beginSecureRequest(http, secureClient, url, path)) return false;
   http.addHeader("Content-Type", "application/json");
   if (strlen(DEVICE_API_KEY) > 0) http.addHeader("x-device-key", DEVICE_API_KEY);
-  if (strcmp(path, "/device/research/marker") == 0) payload["sentAtMs"] = researchNowMs();
+  if (strcmp(path, "/device/research/marker") == 0) {
+    // Exclude DNS/TCP/TLS setup from the four-timestamp clock exchange.
+    // HTTPClient reuses the already connected, CA-verified client for POST.
+    if (!secureClient.connect(DEVICE_WS_HOST, DEVICE_WS_PORT)) {
+      http.end();
+      return false;
+    }
+    payload["sentAtMs"] = researchNowMs();
+  }
   char body[768];
   const size_t bodyLen = serializeJson(payload, body, sizeof(body));
   if (bodyLen == 0 || bodyLen >= sizeof(body)) { http.end(); return false; }
@@ -7169,6 +7180,12 @@ bool startReturnSession(const String& sessionId, uint8_t lockerId, const String&
   returnSession.lastDetectedUid = "";
 
   // The session timeout never controls coil power, including with legacy commands.
+  if (researchReturnScanMs < 0 && researchMasterScanMs >= 0 && masterTagVerificationPending
+      && strcmp(pendingMasterTagId, expectedUid.c_str()) == 0) {
+    researchReturnScanMs = researchMasterScanMs;
+    copyCStringToBuffer(researchMasterCorrelation, researchReturnCorrelation, sizeof(researchReturnCorrelation));
+    researchMasterScanMs = -1;
+  }
   armResearchRelay("return_start", researchReturnCorrelation, researchReturnScanMs, lockerId);
   const bool lockOk = pulseUnlockLocker(lockerId, runtimeLockUnlockPulseMs);
   if (!lockOk) {

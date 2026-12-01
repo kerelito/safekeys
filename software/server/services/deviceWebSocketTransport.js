@@ -126,7 +126,7 @@ function attachDeviceWebSocketTransport(server, lockerService, options = {}) {
   }
 
   async function sendPendingCommands(ws, { forceRedelivery = false } = {}) {
-    if (!ws.deviceId || ws.readyState !== WebSocket.OPEN) {
+    if (!ws.deviceId || ws.readyState !== WebSocket.OPEN || ws.pendingCommandDeferrals > 0) {
       return;
     }
 
@@ -199,6 +199,7 @@ function attachDeviceWebSocketTransport(server, lockerService, options = {}) {
     ws.helloReceivedAt = null;
     ws.lastRawChunkPrefixHex = null;
     ws.lastRawChunkBytes = 0;
+    ws.pendingCommandDeferrals = 0;
     clients.set(ws.connectionId, ws);
     const previous = clientsByDeviceId.get(ws.deviceId);
     clientsByDeviceId.set(ws.deviceId, ws);
@@ -338,6 +339,9 @@ function attachDeviceWebSocketTransport(server, lockerService, options = {}) {
       }
 
       if (envelope.type === "tag.verify") {
+        // A return command can be queued while tag verification is still running.
+        // Deliver the result first so ESP32 can attach the scan timestamp to it.
+        ws.pendingCommandDeferrals += 1;
         await sendJson(ws, buildAck(envelope));
 
         lockerService.processDeviceEnvelope(envelope, context)
@@ -347,6 +351,7 @@ function attachDeviceWebSocketTransport(server, lockerService, options = {}) {
               error: response?.ok === false ? response?.error : null
             });
             await sendJson(ws, result);
+            ws.pendingCommandDeferrals -= 1;
             try {
               await sendPendingCommands(ws);
             } catch (error) {
@@ -369,12 +374,15 @@ function attachDeviceWebSocketTransport(server, lockerService, options = {}) {
               ok: false,
               error: error.message || "tag_verify_failed"
             }));
+            ws.pendingCommandDeferrals -= 1;
+            await sendPendingCommands(ws);
           });
 
         return;
       }
 
       if (envelope.type === "code.verify") {
+        ws.pendingCommandDeferrals += 1;
         await sendJson(ws, buildAck(envelope));
 
         lockerService.processDeviceEnvelope(envelope, context)
@@ -384,6 +392,7 @@ function attachDeviceWebSocketTransport(server, lockerService, options = {}) {
               error: response?.ok === false ? response?.error : null
             });
             await sendJson(ws, result);
+            ws.pendingCommandDeferrals -= 1;
             try {
               await sendPendingCommands(ws);
             } catch (error) {
@@ -406,6 +415,8 @@ function attachDeviceWebSocketTransport(server, lockerService, options = {}) {
               ok: false,
               error: error.message || "code_verify_failed"
             }));
+            ws.pendingCommandDeferrals -= 1;
+            await sendPendingCommands(ws);
           });
 
         return;

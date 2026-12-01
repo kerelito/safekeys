@@ -3,9 +3,9 @@ const { ResearchSession, ResearchTrial } = require("../models");
 
 const SCENARIOS = [
   ["W01", "Sterowanie zamkami i sekwencyjne wysterowanie przekaźników", "1. Potwierdź dopuszczalny impuls zamka 2728. 2. Wybierz skrytkę w zwykłym panelu i wydaj pojedyncze polecenie. 3. Obserwuj przekaźnik i fizyczne otwarcie. 4. Powtórz osobno dla kolejnych skrytek; zanotuj kolejność.", "Właściwa skrytka otwiera się; kolejność przekaźników jest zgodna z poleceniami.", true],
-  ["W02", "Autoryzacja RFID", "1. Zapisz identyfikator testowego operatora bez UID w raporcie. 2. Zbliż uprawniony znacznik i sprawdź gotowość wyboru skrytki. 3. Zakończ wybór. 4. Zbliż nieuprawniony znacznik i sprawdź odmowę.", "Tylko uprawniony znacznik pozwala wybrać dozwoloną skrytkę.", false],
+  ["W02", "Autoryzacja RFID", "1. Zapisz identyfikator testowego operatora bez UID w raporcie. 2. Zbliż uprawniony znacznik i sprawdź gotowość wyboru skrytki. 3. Zakończ wybór. 4. Zbliż nieuprawniony znacznik i sprawdź odmowę.", "Tylko uprawniony znacznik pozwala wybrać dozwoloną skrytkę.", true],
   ["W03", "Wykrywanie obecności i usunięcia kluczy", "1. Zanotuj stan początkowy skrytki. 2. Wyjmij oznaczony klucz i poczekaj na stabilizację czytnika. 3. Porównaj stan panelu. 4. Włóż klucz i porównaj stan ponownie.", "Panel pokazuje obie zmiany zgodnie ze stanem fizycznym.", true],
-  ["W04", "Obsługa ważności i jednorazowości kodów", "1. Wygeneruj ważny kod zwykłą ścieżką. 2. Użyj go raz na klawiaturze. 3. Spróbuj ponownie tego samego kodu. 4. Sprawdź osobny kod po wygaśnięciu. Nie zapisuj kodów w obserwacji.", "Ważny kod działa raz; pozostałe są odrzucane.", false],
+  ["W04", "Obsługa ważności i jednorazowości kodów", "1. Wygeneruj ważny kod zwykłą ścieżką. 2. Użyj go raz na klawiaturze. 3. Spróbuj ponownie tego samego kodu. 4. Sprawdź osobny kod po wygaśnięciu. Nie zapisuj kodów w obserwacji.", "Ważny kod działa raz; pozostałe są odrzucane.", true],
   ["W05", "Wykrywanie otwarcia i zamknięcia drzwi", "1. Sprawdź stan początkowy. 2. Otwórz drzwi i porównaj panel ze stanem fizycznym. 3. Zamknij drzwi i sprawdź drugą zmianę oraz zapis w logu.", "Oba stany są poprawnie zarejestrowane.", true],
   ["W06", "Poprawność sygnalizacji LED", "1. Zanotuj stan spoczynkowy. 2. Wywołaj kolejno stan dostępny, zajęty i błędny przez zwykłe operacje. 3. Dla każdego zapisz kolor, segment i wzór świecenia widoczny na urządzeniu.", "Kolory i wzory odpowiadają stanom z dokumentacji urządzenia.", true],
   ["W07", "Komunikacja ESP32 z serwerem", "1. Sprawdź heartbeat, RSSI i status WebSocket. 2. Wykonaj bezpieczną zmianę stanu. 3. Sprawdź jej zapis na serwerze. 4. Przy dozwolonej próbie polecenia sprawdź doręczenie i ACK.", "Komunikaty i potwierdzenia docierają do serwera.", false],
@@ -129,7 +129,10 @@ async function updateTrial(id, trialId, payload, actor) {
     if (!timingStatuses.has(payload.status)) throw bad(400, "Niepoprawny status pomiaru.");
     if (payload.status === "valid") {
       throw bad(403, "Ważny pomiar musi przesłać uwierzytelnione urządzenie z parą znaczników monotonicznych.");
-    } else { trial.durationMs = undefined; trial.clockBasis = undefined; }
+    }
+    if (!str(payload.reason, 1000)) throw bad(400, "Podaj przyczynę nieudanej, przerwanej lub nieważnej próby.");
+    trial.durationMs = undefined;
+    trial.clockBasis = undefined;
   } else if (trial.kind === "electrical") {
     if (!timingStatuses.has(payload.status)) throw bad(400, "Niepoprawny status pomiaru.");
     const voltageV = Number(payload.voltageV), currentA = Number(payload.currentA);
@@ -205,10 +208,11 @@ function exportData(data, format) {
     physicalConfirmed: t.physicalConfirmed, durationMs: t.durationMs, uncertaintyMs: t.uncertaintyMs, clockBasis: t.clockBasis,
     startedAt: t.startedAt?.toISOString?.(), endedAt: t.endedAt?.toISOString?.(), operator: t.operator, raw: t.raw
   })), ["trialId", "correlationId", "sessionId", "source", "kind", "scenarioId", "metricId", "status", "reason", "observation", "physicalConfirmed", "durationMs", "uncertaintyMs", "clockBasis", "startedAt", "endedAt", "operator", "raw"]) };
-  if (format === "statistics.csv") return { type: "text/csv", body: csv(stats, ["id", "title", "target", "total", "pending", "valid", "failed", "interrupted", "invalid", "average", "median", "minimum", "maximum", "standardDeviation", "meanUncertaintyMs", "maxUncertaintyMs"]) };
+  if (format === "statistics.csv") return { type: "text/csv", body: csv(stats.map(row => ({ source: session.source, ...row })), ["source", "id", "title", "target", "total", "pending", "valid", "failed", "interrupted", "invalid", "average", "median", "minimum", "maximum", "standardDeviation", "meanUncertaintyMs", "maxUncertaintyMs"]) };
   if (format === "chart.svg") {
     const bars = stats.map((s, i) => `<text x="8" y="${30 + i * 44}" fill="#222">${s.title}</text><rect x="240" y="${12 + i * 44}" width="${s.average == null ? 0 : Math.min(700, s.average / Math.max(1, ...stats.map(x => x.average || 0)) * 700)}" height="24" fill="#0a84ff"/><text x="${250 + (s.average == null ? 0 : Math.min(700, s.average / Math.max(1, ...stats.map(x => x.average || 0)) * 700))}" y="${30 + i * 44}" fill="#222">${s.average == null ? "brak" : s.average.toFixed(2) + " ms"}</text>`).join("");
-    return { type: "image/svg+xml", body: `<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="${stats.length * 44 + 20}" viewBox="0 0 1100 ${stats.length * 44 + 20}"><rect width="100%" height="100%" fill="white"/>${bars}</svg>` };
+    const height = stats.length * 44 + 20;
+    return { type: "image/svg+xml", body: `<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="${height}" viewBox="0 0 1100 ${height}"><rect width="100%" height="100%" fill="white"/>${bars}<text x="8" y="${height - 4}" fill="#555">Źródło: ${session.source}</text></svg>` };
   }
   if (format === "report.md") {
     const lines = [`# SafeKeys — raport badań prototypu`, "", `Sesja: ${session.sessionId}`, `Źródło: ${session.source}`, `Status: ${session.status}`, `Początek: ${session.startedAt.toISOString()}`, `Koniec: ${session.endedAt?.toISOString?.() || "w toku"}`, `Operator: ${session.operator || "—"}`, `Firmware: ${session.firmwareVersion || "brak danych"}`, `Serwer: ${session.serverVersion || "brak danych"}`, `Warunki: ${session.conditions || "nie podano"}`, `Skonfigurowany impuls przekaźnika: ${session.programmedPulseMs ?? "brak danych"} ms (wersja konfiguracji ${session.deviceConfigVersion ?? "brak"}; nie jest to pomiar fizyczny)`, `ESP32 przy starcie: ${JSON.stringify(session.deviceSnapshot)}`, "", "## Testy funkcjonalne", "", "| ID | Badanie | Instrukcja | Oczekiwany wynik | Wynik | Potwierdzenie fizyczne | Obserwacja |", "|---|---|---|---|---|---|---|"];

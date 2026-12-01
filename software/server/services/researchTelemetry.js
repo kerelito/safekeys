@@ -102,11 +102,14 @@ async function tryFinish(trialId) {
   const end = trial.raw?.endMarker?.calibration;
   if (!start || !end) return;
   const result = combine(start, end);
+  const reason = result.valid ? '' : result.durationMs < 0 || result.durationMs > 3600000
+    ? `Czas ${result.durationMs.toFixed(2)} ms jest poza zakresem 0–3600000 ms.`
+    : `Niepewność ±${result.uncertaintyMs.toFixed(2)} ms przekracza limit ±500 ms (RTT ESP32 ${start.roundTripMs.toFixed(2)} ms, RTT przeglądarki ${end.roundTripMs.toFixed(2)} ms).`;
   await ResearchTrial.updateOne({ _id: trialId, status: 'pending' }, { $set: {
     durationMs: Number.isFinite(result.durationMs) ? result.durationMs : null,
     uncertaintyMs: Number.isFinite(result.uncertaintyMs) ? result.uncertaintyMs : null,
     clockBasis: 'server-monotonic-calibrated', status: result.valid ? 'valid' : 'invalid',
-    reason: result.valid ? '' : 'Niepewność przekroczyła 500 ms lub czas był poza zakresem.', endedAt: new Date()
+    reason, endedAt: new Date()
   } });
 }
 
