@@ -805,21 +805,13 @@ pio device monitor -b 115200
 
 ### Co skonfigurowac przed wgraniem
 
-W `hardware/safekeys/src/main.cpp` sprawdz i zmien:
-
-- `WIFI_SSID`
-- `WIFI_PASSWORD`
-- `API_BASE_URL`
-- `DEVICE_API_KEY`
-- `DEVICE_ID`
-- `DEVICE_WS_HOST`
-- `DEVICE_WS_PORT`
-- `DEVICE_WS_PATH`
+Skopiuj `hardware/safekeys/include/secrets.example.h` do `hardware/safekeys/include/secrets.h` i uzupelnij unikalne wartosci `SAFEKEYS_WIFI_SSID`, `SAFEKEYS_WIFI_PASSWORD`, `SAFEKEYS_DEVICE_API_KEY`, dane panelu serwisowego oraz certyfikat `SAFEKEYS_TLS_CA_CERT`. Plik `secrets.h` jest pomijany przez Git. Adres serwera, identyfikator urzadzenia i sciezke WSS sprawdz w `hardware/safekeys/src/main.cpp`.
 
 Wazne:
 
-- `DEVICE_API_KEY` musi zgadzac sie z backendem,
-- obecnie firmware korzysta z `secureClient.setInsecure()`, co upraszcza testy, ale nie jest najlepsza praktyka produkcyjna.
+- `SAFEKEYS_DEVICE_API_KEY` musi zgadzac sie z backendem,
+- bez klucza urzadzenia i certyfikatu CA firmware nie otwiera polaczenia HTTPS/WSS,
+- ustawienie impulsu zamka 500 ms wymaga potwierdzenia dla dokladnego wariantu 2728 przed uruchomieniem fizycznym; szczegoly sa w `docs/raport-rozdzial-4.md`.
 
 ## Model danych / glowne encje
 
@@ -1107,8 +1099,11 @@ Sprawdz:
 ### Jak testowac zmiany
 
 - backend: `cd software && npm test`,
+- badania prototypu (izolowana MongoDB, serwer i Chrome): `cd software && npm run test:integration`,
 - API: testuj przez panel oraz bezposrednio przez REST,
 - firmware: `pio device monitor -b 115200` i obserwacja heartbeat / state batch / RFID.
+
+Instrukcja sesji badawczej, metodyka czasu i eksport: [docs/BADANIA_PROTOTYPU.md](docs/BADANIA_PROTOTYPU.md).
 
 ### Dobre praktyki dla dalszego rozwoju
 

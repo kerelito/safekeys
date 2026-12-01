@@ -7,7 +7,14 @@ const {
 const RETURN_ACTIVE_STATUSES = ["PENDING", "IN_PROGRESS"];
 const RETURN_ITEM_ACTIVE_STATUSES = ["RETURN_PENDING", "RETURN_IN_PROGRESS"];
 const RETURN_COMPLETION_STATUSES = ["COMPLETED", "FAILED", "EXPIRED", "CANCELLED"];
-const RETURN_ALLOWED_ITEM_STATUSES = ["CHECKED_OUT"];
+const RETURN_ALLOWED_ITEM_STATUSES = ["CHECKED_OUT", "RETURN_PENDING"];
+
+function canCompleteReturn(session, doorClosed) {
+  return Boolean(session?.tagUid)
+    && session?.detectedUid === session?.tagUid
+    && session?.detectedLocker === session?.assignedLocker
+    && doorClosed === true;
+}
 
 function normalizeRfidItemStatus(status, assignedLocker) {
   if (status === null || status === undefined || status === "") {
@@ -92,6 +99,7 @@ function mapReturnSession(session) {
 }
 
 module.exports = {
+  canCompleteReturn,
   RETURN_ACTIVE_STATUSES,
   RETURN_ITEM_ACTIVE_STATUSES,
   RETURN_COMPLETION_STATUSES,

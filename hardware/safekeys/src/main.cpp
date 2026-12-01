@@ -11,15 +11,42 @@
 #include <Wire.h>
 #include <SPI.h>
 #include <esp_idf_version.h>
+#include <esp_timer.h>
 #include <esp_heap_caps.h>
 #include <esp_system.h>
 #include <esp_task_wdt.h>
+#include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/queue.h>
 #include <I2CKeyPad.h>
 #include <Adafruit_NeoPixel.h>
 #include <MFRC522.h>
+
+#if __has_include("secrets.h")
+#include "secrets.h"
+#endif
+#ifndef SAFEKEYS_WIFI_SSID
+#define SAFEKEYS_WIFI_SSID ""
+#endif
+#ifndef SAFEKEYS_WIFI_PASSWORD
+#define SAFEKEYS_WIFI_PASSWORD ""
+#endif
+#ifndef SAFEKEYS_DEVICE_API_KEY
+#define SAFEKEYS_DEVICE_API_KEY ""
+#endif
+#ifndef SAFEKEYS_SERVICE_PANEL_USERNAME
+#define SAFEKEYS_SERVICE_PANEL_USERNAME ""
+#endif
+#ifndef SAFEKEYS_SERVICE_PANEL_PASSWORD
+#define SAFEKEYS_SERVICE_PANEL_PASSWORD ""
+#endif
+#ifndef SAFEKEYS_SERVICE_SETUP_AP_PASSWORD
+#define SAFEKEYS_SERVICE_SETUP_AP_PASSWORD ""
+#endif
+#ifndef SAFEKEYS_TLS_CA_CERT
+#define SAFEKEYS_TLS_CA_CERT ""
+#endif
 
 /*
   SafeKeys ESP32 - wariant testowy v3
@@ -44,20 +71,21 @@
   - domyślnie ENABLE_LOCKER_SWITCH_INPUTS = false, bo aktualnie testujemy zestaw z RFID
 */
 
-static const char* WIFI_SSID = "TP-Link_70FC";
-static const char* WIFI_PASSWORD = "13793814";
+static const char* WIFI_SSID = SAFEKEYS_WIFI_SSID;
+static const char* WIFI_PASSWORD = SAFEKEYS_WIFI_PASSWORD;
 
 static const char* API_BASE_URL = "https://www.safekeys.pl";
-static const char* DEVICE_API_KEY = "9f0c2a7e8b6d4f1a0c3e5b789abc1234567890abcdef1234567890abcdefabcd";
+static const char* DEVICE_API_KEY = SAFEKEYS_DEVICE_API_KEY;
 static const char* DEVICE_ID = "esp32-main";
 static const char* DEVICE_WS_HOST = "www.safekeys.pl";
 static const uint16_t DEVICE_WS_PORT = 443;
 static const uint16_t DEVICE_PROTOCOL_VERSION = 2;
-static const char* FIRMWARE_VERSION = "safekeys-esp32-v4-service-panel-ws-framed";
+static const char* FIRMWARE_VERSION = "safekeys-esp32-v4-research-telemetry";
 
-static const char* SERVICE_PANEL_USERNAME = "admin";
-static const char* SERVICE_PANEL_PASSWORD = "safekeys-admin";
-static const char* SERVICE_SETUP_AP_PASSWORD = "safekeys-setup";
+static const char* SERVICE_PANEL_USERNAME = SAFEKEYS_SERVICE_PANEL_USERNAME;
+static const char* SERVICE_PANEL_PASSWORD = SAFEKEYS_SERVICE_PANEL_PASSWORD;
+static const char* SERVICE_SETUP_AP_PASSWORD = SAFEKEYS_SERVICE_SETUP_AP_PASSWORD;
+static const char* TLS_CA_CERT = SAFEKEYS_TLS_CA_CERT;
 static const uint16_t SERVICE_PANEL_PORT = 80;
 static const uint16_t SERVICE_DNS_PORT = 53;
 static const uint8_t WIFI_SETUP_FAILURE_THRESHOLD = 3;
@@ -100,8 +128,9 @@ static const uint8_t LOCK_RELAY_PINS[LOCK_RELAY_COUNT] = {
   25  // locker 3
 };
 static const bool RELAY_ACTIVE_LOW = true;
-static const uint32_t LOCK_UNLOCK_PULSE_MS = 5000;
-static const bool OPEN_LOCKS_PARALLEL = true;
+// Prototype setting only: verify the 2728 lock's permitted pulse against its datasheet.
+static const uint32_t LOCK_UNLOCK_PULSE_MS = 500;
+static const bool OPEN_LOCKS_PARALLEL = false;
 
 static_assert(LOCKER_COUNT <= LOCK_RELAY_COUNT, "Logical lockers exceed configured relay outputs.");
 static_assert(LOCKER_COUNT * LEDS_PER_LOCKER + LED_SEPARATOR_COUNT == TOTAL_LEDS, "LED strip mapping must cover all configured LEDs.");
@@ -160,7 +189,7 @@ static const unsigned long DEVICE_WS_HEAP_RETRY_MS = 30000;
 static const uint32_t DEVICE_WS_MIN_FREE_HEAP = 70000;
 static const uint32_t DEVICE_WS_MIN_LARGEST_BLOCK = 32768;
 static const size_t DEVICE_WS_SEND_PAYLOAD_MAX = 1536;
-static const bool DEVICE_STATE_WS_ACK_REQUIRED = false;
+static const bool DEVICE_STATE_WS_ACK_REQUIRED = true;
 static const unsigned long DEVICE_VERIFY_CODE_TIMEOUT_MS = 20000;
 static const unsigned long DEVICE_VERIFY_CODE_RESULT_GRACE_MS = 5000;
 static const unsigned long DEVICE_VERIFY_MASTER_TAG_TIMEOUT_MS = 20000;
@@ -426,6 +455,8 @@ enum class NetworkJobType : uint8_t {
   TagAssignmentResult,
   DeviceLog,
   DeviceDiagnostic,
+  ResearchMeasurement,
+  ResearchMarker,
   FetchRemoteConfig
 };
 
@@ -441,6 +472,8 @@ struct NetworkJob {
   char text3[64];
   char text4[128];
   char text5[64];
+  double researchStartMs;
+  double researchEndMs;
   bool lockerHasTag[LOCKER_COUNT];
   bool lockerDoorClosed[LOCKER_COUNT];
   bool lockerLockClosed[LOCKER_COUNT];
@@ -619,6 +652,7 @@ ReturnSessionState returnSession = {
   ""
 };
 LockRelayState lockRelayStates[LOCK_RELAY_COUNT] = {};
+esp_timer_handle_t lockPulseTimers[LOCK_RELAY_COUNT] = {};
 LockOpenAllSequenceState lockOpenAllSequence = { false, 0 };
 ErrorFlashEffect ledErrorFlash = { false, 0, 0 };
 RfidVerifyRequest pendingMasterTagVerify = {
@@ -716,6 +750,18 @@ uint8_t deviceStateBatchFailureCount = 0;
 uint16_t staleStateAckLogSuppressed = 0;
 unsigned long lastDuplicateStateSuppressedLogMs = 0;
 char deviceBootId[17] = "";
+double researchMasterScanMs = -1;
+char researchMasterCorrelation[64] = "";
+double researchReturnScanMs = -1;
+char researchReturnCorrelation[64] = "";
+double researchCodeSubmitMs = -1;
+char researchCodeCorrelation[64] = "";
+bool researchWifiWasDisconnected = false;
+char researchSyncCorrelation[64] = "";
+char researchRelayMetric[24] = "";
+char researchRelayCorrelation[64] = "";
+double researchRelayStartMs = -1;
+uint8_t researchRelayLocker = 0;
 char deviceWsPath[96] = "";
 uint8_t deviceWsTxDebugFramesRemaining = 8;
 bool lockerInputSnapshotReady[LOCKER_COUNT] = { false, false, false };
@@ -800,6 +846,15 @@ bool sendDeviceDiagnosticWs(const NetworkJob& job);
 bool fetchRemoteConfigForTask(NetworkResult& result);
 bool postDeviceLog(const NetworkJob& job);
 bool postDeviceDiagnostic(const NetworkJob& job);
+double researchNowMs();
+void buildResearchCorrelation(char* buffer, size_t bufferSize, double startedAtMs);
+bool queueResearchMeasurement(const char* metric, const char* correlation, double startMs, double endMs,
+  const char* startEvent, const char* endEvent, bool success = true, const char* reason = "");
+bool queueResearchMarker(const char* metric, const char* correlation, double eventAtMs,
+  const char* eventName, const char* key, uint8_t lockerNumber = 0);
+void armResearchRelay(const char* metric, const char* correlation, double startMs, uint8_t locker);
+bool postResearchMeasurement(const NetworkJob& job);
+bool postResearchMarker(const NetworkJob& job);
 bool postDeviceStateBatch(const NetworkJob& job);
 bool postLegacyLockerStatusBatch(const NetworkJob& job);
 bool postVerifyMasterTag(const char* tagId, NetworkResult& result);
@@ -1084,6 +1139,13 @@ void relayOff(uint8_t pin) {
   writeRelayLevel(pin, false);
 }
 
+void lockPulseTimeout(void* arg) {
+  const uint8_t index = static_cast<uint8_t>(reinterpret_cast<uintptr_t>(arg));
+  if (index < LOCK_RELAY_COUNT) {
+    relayOff(LOCK_RELAY_PINS[index]);
+  }
+}
+
 bool anyRelayActive() {
   for (uint8_t i = 0; i < LOCK_RELAY_COUNT; i += 1) {
     if (lockRelayStates[i].active) {
@@ -1103,6 +1165,15 @@ void initializeLockController() {
     pinMode(pin, OUTPUT);
     relayOff(pin);
     lockRelayStates[i] = { false, false, 0, 0 };
+    const esp_timer_create_args_t timerArgs = {
+      .callback = lockPulseTimeout,
+      .arg = reinterpret_cast<void*>(static_cast<uintptr_t>(i)),
+      .dispatch_method = ESP_TIMER_TASK,
+      .name = "lock-off"
+    };
+    if (esp_timer_create(&timerArgs, &lockPulseTimers[i]) != ESP_OK) {
+      Serial.printf("[LOCK] could not create cutoff timer for S%u\n", i + 1);
+    }
   }
 
   lockOpenAllSequence = { false, 0 };
@@ -1120,19 +1191,6 @@ void initializeLockController() {
   }
 }
 
-bool unlockLocker(uint8_t lockerId) {
-  if (!isValidRelayLockerId(lockerId)) {
-    return false;
-  }
-
-  const uint8_t index = lockerRelayIndex(lockerId);
-  const uint8_t pin = lockerRelayPin(lockerId);
-  relayOn(pin);
-  lockRelayStates[index] = { true, false, millis(), 0 };
-  Serial.printf("[LOCK] locker=%u relay GPIO%u ON duration=manual\n", lockerId, pin);
-  return true;
-}
-
 bool lockLocker(uint8_t lockerId) {
   if (!isValidRelayLockerId(lockerId)) {
     return false;
@@ -1140,6 +1198,13 @@ bool lockLocker(uint8_t lockerId) {
 
   const uint8_t index = lockerRelayIndex(lockerId);
   const uint8_t pin = lockerRelayPin(lockerId);
+  if (lockPulseTimers[index] != nullptr) {
+    esp_timer_stop(lockPulseTimers[index]);
+  }
+  lockOpenAllSequence.pendingMask &= ~relayMaskForLocker(lockerId);
+  if (lockOpenAllSequence.pendingMask == 0) {
+    lockOpenAllSequence.active = false;
+  }
   relayOff(pin);
   lockRelayStates[index] = { false, false, 0, 0 };
   Serial.printf("[LOCK] locker=%u relay GPIO%u OFF reason=lock_request\n", lockerId, pin);
@@ -1147,14 +1212,35 @@ bool lockLocker(uint8_t lockerId) {
 }
 
 bool pulseUnlockLocker(uint8_t lockerId, uint32_t durationMs) {
-  if (!isValidRelayLockerId(lockerId)) {
+  if (!isValidRelayLockerId(lockerId) || durationMs == 0 || durationMs > LOCK_UNLOCK_PULSE_MS) {
     return false;
   }
 
   const uint8_t index = lockerRelayIndex(lockerId);
+  if (lockPulseTimers[index] == nullptr) {
+    return false;
+  }
+
+  if (anyRelayActive()) {
+    lockOpenAllSequence.pendingMask |= relayMaskForLocker(lockerId);
+    lockOpenAllSequence.active = true;
+    return true;
+  }
+
   const uint8_t pin = lockerRelayPin(lockerId);
+  esp_timer_stop(lockPulseTimers[index]);
   relayOn(pin);
+  if (esp_timer_start_once(lockPulseTimers[index], static_cast<uint64_t>(durationMs) * 1000ULL) != ESP_OK) {
+    relayOff(pin);
+    return false;
+  }
   lockRelayStates[index] = { true, true, millis(), durationMs };
+  if (researchRelayStartMs >= 0 && researchRelayLocker == lockerId) {
+    queueResearchMeasurement(researchRelayMetric, researchRelayCorrelation, researchRelayStartMs, researchNowMs(),
+      strcmp(researchRelayMetric, "code_auth") == 0 ? "code_submitted" : "return_tag_read", "relay_energized");
+    researchRelayStartMs = -1;
+    researchRelayLocker = 0;
+  }
   Serial.printf("[LOCK] locker=%u relay GPIO%u ON duration=%lums\n",
     lockerId,
     pin,
@@ -1167,6 +1253,9 @@ void allLocksOff() {
   lockOpenAllSequence = { false, 0 };
 
   for (uint8_t i = 0; i < LOCK_RELAY_COUNT; i += 1) {
+    if (lockPulseTimers[i] != nullptr) {
+      esp_timer_stop(lockPulseTimers[i]);
+    }
     relayOff(LOCK_RELAY_PINS[i]);
     lockRelayStates[i] = { false, false, 0, 0 };
   }
@@ -1209,6 +1298,9 @@ void updateLockController(uint32_t nowMs) {
     }
 
     const uint8_t pin = lockerRelayPin(lockerId);
+    if (lockPulseTimers[index] != nullptr) {
+      esp_timer_stop(lockPulseTimers[index]);
+    }
     relayOff(pin);
     state = { false, false, 0, 0 };
     Serial.printf("[LOCK] locker=%u relay GPIO%u OFF reason=pulse_complete\n", lockerId, pin);
@@ -1224,6 +1316,13 @@ bool pulseUnlockLockerMask(uint8_t lockerMask) {
     return false;
   }
 
+  for (uint8_t lockerId = 1; lockerId <= LOCK_RELAY_COUNT; lockerId += 1) {
+    if ((lockerMask & relayMaskForLocker(lockerId)) != 0
+        && lockPulseTimers[lockerRelayIndex(lockerId)] == nullptr) {
+      return false;
+    }
+  }
+
   if (OPEN_LOCKS_PARALLEL) {
     bool openedAny = false;
     for (uint8_t lockerId = 1; lockerId <= LOCK_RELAY_COUNT; lockerId += 1) {
@@ -1237,7 +1336,7 @@ bool pulseUnlockLockerMask(uint8_t lockerMask) {
   }
 
   lockOpenAllSequence.active = true;
-  lockOpenAllSequence.pendingMask = lockerMask;
+  lockOpenAllSequence.pendingMask |= lockerMask;
   startNextSequentialLockerPulse();
   return true;
 }
@@ -1671,6 +1770,14 @@ void networkTaskMain(void* parameter) {
         break;
       }
 
+      case NetworkJobType::ResearchMeasurement:
+        postResearchMeasurement(job);
+        break;
+
+      case NetworkJobType::ResearchMarker:
+        postResearchMarker(job);
+        break;
+
       case NetworkJobType::FetchRemoteConfig: {
         result.type = NetworkResultType::RemoteConfig;
         result.requestOk = fetchRemoteConfigForTask(result);
@@ -1702,6 +1809,22 @@ void loop() {
   resetTaskWatchdog();
 
   updateLockController(static_cast<uint32_t>(now));
+  if (researchRelayStartMs >= 0 && researchNowMs() - researchRelayStartMs > 60000.0) {
+    queueResearchMeasurement(researchRelayMetric, researchRelayCorrelation, researchRelayStartMs, -1,
+      strcmp(researchRelayMetric, "code_auth") == 0 ? "code_submitted" : "return_tag_read",
+      "relay_energized", false, "relay_not_energized_within_60s");
+    researchRelayStartMs = -1;
+  }
+  if (researchMasterScanMs >= 0 && researchNowMs() - researchMasterScanMs > 60000.0) {
+    queueResearchMeasurement("rfid_auth", researchMasterCorrelation, researchMasterScanMs, -1,
+      "rfid_read", "selection_ready", false, "selection_not_ready_within_60s");
+    researchMasterScanMs = -1;
+  }
+  if (researchReturnScanMs >= 0 && researchNowMs() - researchReturnScanMs > 60000.0) {
+    queueResearchMeasurement("return_start", researchReturnCorrelation, researchReturnScanMs, -1,
+      "return_tag_read", "relay_energized", false, "relay_not_energized_within_60s");
+    researchReturnScanMs = -1;
+  }
   updateReturnSession(static_cast<uint32_t>(now));
   serviceServicePanel(now);
   serviceStatusLed(now);
@@ -1808,6 +1931,12 @@ void handleWiFiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
       break;
 
     case ARDUINO_EVENT_WIFI_STA_GOT_IP:
+      if (researchWifiWasDisconnected) {
+        const double recoveredAtMs = researchNowMs();
+        buildResearchCorrelation(researchSyncCorrelation, sizeof(researchSyncCorrelation), recoveredAtMs);
+        queueResearchMarker("sync", researchSyncCorrelation, recoveredAtMs, "wifi_recovered", researchSyncCorrelation);
+        researchWifiWasDisconnected = false;
+      }
       wifiConnectInProgress = false;
       wifiFirstConnectAttemptMs = 0;
       consecutiveWifiFailureCount = 0;
@@ -1835,6 +1964,7 @@ void handleWiFiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
       break;
 
     case ARDUINO_EVENT_WIFI_STA_LOST_IP:
+      researchWifiWasDisconnected = true;
       wifiConnectInProgress = false;
       logWiFiSnapshot("[WiFi] lost IP");
       consecutiveWifiFailureCount = min<uint8_t>(static_cast<uint8_t>(consecutiveWifiFailureCount + 1), 20);
@@ -1859,6 +1989,7 @@ void handleWiFiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
 
     case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
     {
+      researchWifiWasDisconnected = true;
       wifiConnectInProgress = false;
       const uint8_t reason = info.wifi_sta_disconnected.reason;
       Serial.printf(
@@ -1919,6 +2050,7 @@ void serviceWifiConnection(unsigned long now) {
 
   if (WiFi.status() == WL_CONNECTED) {
     wifiConnectInProgress = false;
+    configTime(0, 0, "pool.ntp.org", "time.google.com");
     lastHeartbeatMs = 0;
     lastDeviceActionsPollMs = 0;
     noteNetworkSuccess();
@@ -2011,6 +2143,10 @@ void serviceScheduledWifiReconnect(unsigned long now) {
 }
 
 bool requireServiceAuth() {
+  if (strlen(SERVICE_PANEL_USERNAME) == 0 || strlen(SERVICE_PANEL_PASSWORD) == 0) {
+    serviceServer.send(503, "text/plain", "Service credentials are not configured.");
+    return false;
+  }
   if (!runtimeServicePanelEnabled && !serviceSetupPortalActive) {
     serviceServer.send(503, "text/plain", "Service panel disabled by remote config.");
     return false;
@@ -2413,6 +2549,11 @@ void startServiceSetupPortal(const char* reason) {
     return;
   }
 
+  if (strlen(SERVICE_SETUP_AP_PASSWORD) < 8) {
+    Serial.println("[SERVICE] setup AP disabled: configure an 8+ character password.");
+    return;
+  }
+
   setupApSsid = String("SafeKeys-Setup-") + String(deviceBootId).substring(0, 4);
   disconnectDeviceWebSocket();
   WiFi.disconnect(false, false);
@@ -2506,6 +2647,10 @@ void serviceDeviceWebSocket(unsigned long now) {
     configureDeviceWebSocket();
   }
 
+  if (!deviceWsConfigured) {
+    return;
+  }
+
   if (
     deviceWsConnectAttemptActive &&
     !deviceWsConnected &&
@@ -2535,11 +2680,14 @@ void serviceDeviceWebSocket(unsigned long now) {
 }
 
 void configureDeviceWebSocket() {
+  if (strlen(TLS_CA_CERT) == 0 || strlen(DEVICE_API_KEY) == 0) {
+    return;
+  }
   static char extraHeaders[128];
   snprintf(extraHeaders, sizeof(extraHeaders), "x-device-key: %s", DEVICE_API_KEY);
 
   deviceWebSocket.onEvent(handleDeviceWebSocketEvent);
-  deviceWebSocket.beginSSL(DEVICE_WS_HOST, DEVICE_WS_PORT, deviceWsPath, "", "");
+  deviceWebSocket.beginSslWithCA(DEVICE_WS_HOST, DEVICE_WS_PORT, deviceWsPath, TLS_CA_CERT, "");
   deviceWebSocket.setExtraHeaders(extraHeaders);
   deviceWebSocket.setReconnectInterval(DEVICE_WS_RECONNECT_BASE_MS);
   deviceWebSocket.disableHeartbeat();
@@ -2866,6 +3014,10 @@ void handleDeviceWebSocketMessage(const char* payload, size_t length) {
       return;
     }
     if (strncmp(messageId, "state-", 6) == 0) {
+      const JsonObject state = doc["state"];
+      if (ok && (state["queued"] | false)) {
+        return;
+      }
       NetworkResult result = {};
       result.type = NetworkResultType::DeviceStateAck;
       result.requestOk = ok;
@@ -3218,6 +3370,16 @@ void handleLockerStatusResultMessage(JsonDocument& doc) {
     JsonObject state = doc["state"];
     if (!state.isNull()) {
       lockers = state["accepted"];
+    }
+  }
+
+  if (deviceStateAckPending && strcmp(messageId, pendingStateMessageId) == 0) {
+    NetworkResult result = {};
+    result.type = NetworkResultType::DeviceStateAck;
+    result.requestOk = lockers.size() > 0;
+    copyCStringToBuffer(messageId, result.text1, sizeof(result.text1));
+    if (networkResultQueue != nullptr && xQueueSend(networkResultQueue, &result, 0) != pdTRUE) {
+      Serial.printf("[WS] state result queue full for %s\n", messageId);
     }
   }
 
@@ -3797,7 +3959,12 @@ void handleSerialDebug() {
 
 void processEnteredCode(const String& code) {
   const unsigned long now = millis();
+  const double submittedAtMs = researchNowMs();
+  char correlation[64];
+  buildResearchCorrelation(correlation, sizeof(correlation), submittedAtMs);
   if (isCodeEntryRateLimited(now)) {
+    queueResearchMeasurement("code_auth", correlation, submittedAtMs, -1,
+      "code_submitted", "relay_energized", false, "code_rate_limited");
     const unsigned long remainingMs = codeRateLimitLockedUntilMs > now ? codeRateLimitLockedUntilMs - now : 0;
     Serial.printf("[CODE RATE LIMIT] code entry locked for %lu ms\n", remainingMs);
     queueDeviceLog("warn", "CODE_RATE_LIMITED", "Keypad code entry is temporarily locked.");
@@ -3808,12 +3975,16 @@ void processEnteredCode(const String& code) {
   }
 
   if (codeVerificationPending) {
+    queueResearchMeasurement("code_auth", correlation, submittedAtMs, -1,
+      "code_submitted", "relay_energized", false, "verification_already_pending");
     Serial.println("Code verification already in progress.");
     blinkLed(2, 80, 80);
     return;
   }
 
   Serial.printf("Queueing code %s for backend verification...\n", code.c_str());
+  researchCodeSubmitMs = submittedAtMs;
+  copyCStringToBuffer(correlation, researchCodeCorrelation, sizeof(researchCodeCorrelation));
   setPendingCode(code);
   setStatusLed(true);
   renderCodeEntry(millis());
@@ -3823,6 +3994,9 @@ void processEnteredCode(const String& code) {
   copyStringToBuffer(code, job.text1, sizeof(job.text1));
 
   if (!enqueueNetworkJob(job)) {
+    queueResearchMeasurement("code_auth", researchCodeCorrelation, researchCodeSubmitMs, -1,
+      "code_submitted", "relay_energized", false, "verification_queue_full");
+    researchCodeSubmitMs = -1;
     clearPendingCode();
     setStatusLed(false);
     Serial.println("Failed to queue code verification.");
@@ -4020,6 +4194,9 @@ void handleNetworkResult(const NetworkResult& result) {
       clearExpiredCode();
 
       if (!result.requestOk) {
+        queueResearchMeasurement("code_auth", researchCodeCorrelation, researchCodeSubmitMs, -1,
+          "code_submitted", "relay_energized", false, "verification_request_failed");
+        researchCodeSubmitMs = -1;
         Serial.printf("[CODE VERIFY] request failed code=%s requestId=%s\n",
           result.text1,
           strlen(result.requestId) > 0 ? result.requestId : "(none)"
@@ -4030,6 +4207,9 @@ void handleNetworkResult(const NetworkResult& result) {
       }
 
       if (!result.boolValue1) {
+        queueResearchMeasurement("code_auth", researchCodeCorrelation, researchCodeSubmitMs, -1,
+          "code_submitted", "relay_energized", false, "code_rejected");
+        researchCodeSubmitMs = -1;
         Serial.printf("[CODE VERIFY] invalid code=%s requestId=%s\n",
           result.text1,
           strlen(result.requestId) > 0 ? result.requestId : "(none)"
@@ -4045,13 +4225,19 @@ void handleNetworkResult(const NetworkResult& result) {
         result.lockerNumber,
         strlen(result.requestId) > 0 ? result.requestId : "(none)"
       );
+      armResearchRelay("code_auth", researchCodeCorrelation, researchCodeSubmitMs, result.lockerNumber);
       if (!pulseUnlockLocker(result.lockerNumber, runtimeLockUnlockPulseMs)) {
+        researchRelayStartMs = -1;
+        queueResearchMeasurement("code_auth", researchCodeCorrelation, researchCodeSubmitMs, -1,
+          "code_submitted", "relay_energized", false, "relay_command_failed");
+        researchCodeSubmitMs = -1;
         Serial.printf("[CODE VERIFY] relay pulse failed locker=S%u\n", result.lockerNumber);
         flashCodeResult(String(result.text1), false);
         startLedErrorFlash(700);
         blinkLed(4, 90, 80);
         break;
       }
+      researchCodeSubmitMs = -1;
       resetCodeRateLimit();
       flashCodeResult(String(result.text1), true);
       if (result.lockerNumber >= 1 && result.lockerNumber <= LOCKER_COUNT) {
@@ -4066,6 +4252,9 @@ void handleNetworkResult(const NetworkResult& result) {
       }
 
       if (!result.requestOk) {
+        queueResearchMeasurement("rfid_auth", researchMasterCorrelation, researchMasterScanMs, -1,
+          "rfid_read", "selection_ready", false, "verification_request_failed");
+        researchMasterScanMs = -1;
         Serial.printf("[RFID VERIFY] request failed uid=%s requestId=%s\n",
           strlen(result.text1) > 0 ? result.text1 : "(unknown)",
           strlen(result.requestId) > 0 ? result.requestId : "(none)"
@@ -4084,6 +4273,9 @@ void handleNetworkResult(const NetworkResult& result) {
       formatLockerMaskBinary(accessibleMask, maskText, sizeof(maskText));
 
       if (result.boolValue5) {
+        researchReturnScanMs = researchMasterScanMs;
+        copyCStringToBuffer(researchMasterCorrelation, researchReturnCorrelation, sizeof(researchReturnCorrelation));
+        researchMasterScanMs = -1;
         Serial.printf("[RETURN] backend started return flow uid=%s requestId=%s\n",
           result.text1,
           strlen(result.requestId) > 0 ? result.requestId : "(none)"
@@ -4094,6 +4286,9 @@ void handleNetworkResult(const NetworkResult& result) {
       }
 
       if (!result.boolValue1) {
+        queueResearchMeasurement("rfid_auth", researchMasterCorrelation, researchMasterScanMs, -1,
+          "rfid_read", "selection_ready", false, "access_denied");
+        researchMasterScanMs = -1;
         Serial.printf("[RFID VERIFY] access denied uid=%s requestId=%s known=%s master=%s mask=%s reason=not_authorized\n",
           result.text1,
           strlen(result.requestId) > 0 ? result.requestId : "(none)",
@@ -4107,6 +4302,9 @@ void handleNetworkResult(const NetworkResult& result) {
       }
 
       if (accessibleMask == 0) {
+        queueResearchMeasurement("rfid_auth", researchMasterCorrelation, researchMasterScanMs, -1,
+          "rfid_read", "selection_ready", false, "no_accessible_lockers");
+        researchMasterScanMs = -1;
         Serial.printf("[RFID VERIFY] selection not started uid=%s requestId=%s reason=no_accessible_lockers mask=%s\n",
           result.text1,
           strlen(result.requestId) > 0 ? result.requestId : "(none)",
@@ -4246,6 +4444,8 @@ bool isPriorityNetworkJob(const NetworkJob& job) {
     case NetworkJobType::DeviceActionsPoll:
     case NetworkJobType::TagAssignmentResult:
     case NetworkJobType::DeviceLog:
+    case NetworkJobType::ResearchMeasurement:
+    case NetworkJobType::ResearchMarker:
     case NetworkJobType::FetchRemoteConfig:
       return false;
   }
@@ -5142,6 +5342,7 @@ void buildStateBatchMessage(const NetworkJob& job, JsonDocument& doc, uint32_t s
   payload["full"] = job.boolValue;
   payload["bootId"] = deviceBootId;
   payload["reason"] = job.boolValue ? "resync" : "dirty-batch";
+  if (job.boolValue && researchSyncCorrelation[0] != '\0') payload["researchSyncCorrelation"] = researchSyncCorrelation;
 
   JsonArray lockers = payload["lockers"].to<JsonArray>();
   for (uint8_t i = 0; i < LOCKER_COUNT; i += 1) {
@@ -5585,6 +5786,119 @@ bool postDeviceDiagnostic(const NetworkJob& job) {
   }
 
   return httpCode >= 200 && httpCode < 300;
+}
+
+double researchNowMs() {
+  return static_cast<double>(esp_timer_get_time()) / 1000.0;
+}
+
+void buildResearchCorrelation(char* buffer, size_t bufferSize, double startedAtMs) {
+  (void) startedAtMs;
+  snprintf(buffer, bufferSize, "%s-%08lx-%08lx", deviceBootId,
+    static_cast<unsigned long>(esp_random()), static_cast<unsigned long>(esp_random()));
+}
+
+void armResearchRelay(const char* metric, const char* correlation, double startMs, uint8_t locker) {
+  if (startMs < 0 || !isValidRelayLockerId(locker)) return;
+  if (researchRelayStartMs >= 0) {
+    queueResearchMeasurement(researchRelayMetric, researchRelayCorrelation, researchRelayStartMs, -1,
+      strcmp(researchRelayMetric, "code_auth") == 0 ? "code_submitted" : "return_tag_read",
+      "relay_energized", false, "superseded_before_relay_energized");
+  }
+  researchRelayStartMs = startMs;
+  researchRelayLocker = locker;
+  copyCStringToBuffer(metric, researchRelayMetric, sizeof(researchRelayMetric));
+  copyCStringToBuffer(correlation, researchRelayCorrelation, sizeof(researchRelayCorrelation));
+}
+
+bool queueResearchMeasurement(const char* metric, const char* correlation, double startMs, double endMs,
+  const char* startEvent, const char* endEvent, bool success, const char* reason) {
+  if (startMs < 0 || correlation == nullptr || correlation[0] == '\0') return false;
+  NetworkJob job = {};
+  job.type = NetworkJobType::ResearchMeasurement;
+  job.boolValue = success;
+  job.researchStartMs = startMs;
+  job.researchEndMs = endMs;
+  copyCStringToBuffer(metric, job.text1, sizeof(job.text1));
+  copyCStringToBuffer(startEvent, job.text2, sizeof(job.text2));
+  copyCStringToBuffer(correlation, job.text3, sizeof(job.text3));
+  copyCStringToBuffer(reason, job.text4, sizeof(job.text4));
+  copyCStringToBuffer(endEvent, job.text5, sizeof(job.text5));
+  return enqueueNetworkJob(job);
+}
+
+bool queueResearchMarker(const char* metric, const char* correlation, double eventAtMs,
+  const char* eventName, const char* key, uint8_t lockerNumber) {
+  if (eventAtMs < 0 || correlation == nullptr || correlation[0] == '\0') return false;
+  NetworkJob job = {};
+  job.type = NetworkJobType::ResearchMarker;
+  job.researchStartMs = eventAtMs;
+  job.lockerNumber = lockerNumber;
+  copyCStringToBuffer(metric, job.text1, sizeof(job.text1));
+  copyCStringToBuffer(eventName, job.text2, sizeof(job.text2));
+  copyCStringToBuffer(correlation, job.text3, sizeof(job.text3));
+  copyCStringToBuffer(key, job.text4, sizeof(job.text4));
+  return enqueueNetworkJob(job);
+}
+
+bool postResearchJson(const char* path, JsonDocument& payload, JsonDocument& response, double* receivedAtMs = nullptr) {
+  WiFiClientSecure secureClient;
+  HTTPClient http;
+  char url[160];
+  snprintf(url, sizeof(url), "%s%s", API_BASE_URL, path);
+  if (!beginSecureRequest(http, secureClient, url, path)) return false;
+  http.addHeader("Content-Type", "application/json");
+  if (strlen(DEVICE_API_KEY) > 0) http.addHeader("x-device-key", DEVICE_API_KEY);
+  if (strcmp(path, "/device/research/marker") == 0) payload["sentAtMs"] = researchNowMs();
+  char body[768];
+  const size_t bodyLen = serializeJson(payload, body, sizeof(body));
+  if (bodyLen == 0 || bodyLen >= sizeof(body)) { http.end(); return false; }
+  const int code = http.POST(reinterpret_cast<uint8_t*>(body), bodyLen);
+  const String responseBody = http.getString();
+  if (receivedAtMs != nullptr) *receivedAtMs = researchNowMs();
+  http.end();
+  if (code < 200 || code >= 300) {
+    Serial.printf("[RESEARCH] %s HTTP=%d\n", path, code);
+    return false;
+  }
+  return deserializeJson(response, responseBody) == DeserializationError::Ok;
+}
+
+bool postResearchMeasurement(const NetworkJob& job) {
+  JsonDocument payload;
+  payload["deviceId"] = DEVICE_ID;
+  payload["bootId"] = deviceBootId;
+  payload["metricId"] = job.text1;
+  payload["correlationId"] = job.text3;
+  payload["startEvent"] = job.text2;
+  payload["endEvent"] = job.text5;
+  payload["startMs"] = job.researchStartMs;
+  if (job.boolValue) payload["endMs"] = job.researchEndMs;
+  else { payload["outcome"] = "failed"; payload["reason"] = job.text4; }
+  JsonDocument response;
+  return postResearchJson("/device/research/measurement", payload, response);
+}
+
+bool postResearchMarker(const NetworkJob& job) {
+  JsonDocument payload;
+  payload["deviceId"] = DEVICE_ID;
+  payload["bootId"] = deviceBootId;
+  payload["metricId"] = job.text1;
+  payload["correlationId"] = job.text3;
+  payload["event"] = job.text2;
+  payload["key"] = job.text4;
+  payload["eventAtMs"] = job.researchStartMs;
+  JsonDocument response;
+  double receivedAtMs = 0;
+  if (!postResearchJson("/device/research/marker", payload, response, &receivedAtMs)) return false;
+  if (!(response["accepted"] | false)) return true;
+  JsonDocument calibration;
+  calibration["deviceId"] = DEVICE_ID;
+  calibration["bootId"] = deviceBootId;
+  calibration["correlationId"] = job.text3;
+  calibration["receivedAtMs"] = receivedAtMs;
+  JsonDocument clockResponse;
+  return postResearchJson("/device/research/clock", calibration, clockResponse);
 }
 
 bool fetchRemoteConfigForTask(NetworkResult& result) {
@@ -6638,6 +6952,9 @@ void startAccessSelection(const String& uid, uint8_t accessibleLockersMask, bool
   queueAccessSelectionEvent("access_selection_started");
   markVisualStateDirty();
   updateVisualState();
+  queueResearchMeasurement("rfid_auth", researchMasterCorrelation, researchMasterScanMs, researchNowMs(),
+    "rfid_read", "selection_ready");
+  researchMasterScanMs = -1;
 }
 
 void cancelAccessSelection(const char* reason) {
@@ -6848,19 +7165,23 @@ bool startReturnSession(const String& sessionId, uint8_t lockerId, const String&
   returnSession.doorClosed = ENABLE_DOOR_SENSORS ? isLockerDoorClosed(lockerId) : true;
   returnSession.lockHeld = false;
   returnSession.holdLockUntilCompleted = holdLockUntilCompleted;
-  returnSession.requireDoorSensor = requireDoorSensor && ENABLE_DOOR_SENSORS;
+  returnSession.requireDoorSensor = ENABLE_DOOR_SENSORS;
   returnSession.lastDetectedUid = "";
 
-  const bool shouldHoldLock = returnSession.holdLockUntilCompleted && returnSession.requireDoorSensor;
-  const bool lockOk = shouldHoldLock
-    ? unlockLocker(lockerId)
-    : pulseUnlockLocker(lockerId, runtimeLockUnlockPulseMs);
+  // The session timeout never controls coil power, including with legacy commands.
+  armResearchRelay("return_start", researchReturnCorrelation, researchReturnScanMs, lockerId);
+  const bool lockOk = pulseUnlockLocker(lockerId, runtimeLockUnlockPulseMs);
   if (!lockOk) {
+    researchRelayStartMs = -1;
+    queueResearchMeasurement("return_start", researchReturnCorrelation, researchReturnScanMs, -1,
+      "return_tag_read", "relay_energized", false, "relay_command_failed");
+    researchReturnScanMs = -1;
     returnSession.active = false;
     return false;
   }
+  researchReturnScanMs = -1;
 
-  returnSession.lockHeld = shouldHoldLock;
+  returnSession.lockHeld = false;
   masterReaderRuntime.lastTriggeredUid = expectedUid;
   setLedMode(LED_MODE_RETURN_IN_PROGRESS);
   markVisualStateDirty();
@@ -6877,9 +7198,6 @@ bool startReturnSession(const String& sessionId, uint8_t lockerId, const String&
   );
 
   queueReturnProgress("started", "", nullptr);
-  if (returnSession.lockHeld) {
-    queueReturnProgress("lock_held", "", nullptr);
-  }
 
   const RfidReaderRuntime& reader = lockerReaders[lockerId - 1];
   if (reader.hasCard && reader.stableUid.length() > 0) {
@@ -6909,7 +7227,9 @@ void updateReturnSession(uint32_t nowMs) {
     handleReturnDoorState(returnSession.lockerId, isLockerDoorClosed(returnSession.lockerId));
   }
 
-  if (returnSession.itemDetected && (!returnSession.requireDoorSensor || returnSession.doorClosed)) {
+  const RfidReaderRuntime& reader = lockerReaders[returnSession.lockerId - 1];
+  if (returnSession.itemDetected && reader.hasCard && reader.stableUid == returnSession.expectedUid
+      && returnSession.requireDoorSensor && returnSession.doorClosed) {
     completeReturnSession();
   }
 }
@@ -6918,6 +7238,12 @@ void completeReturnSession() {
   if (!returnSession.active) {
     return;
   }
+
+  const double conditionsMetAtMs = researchNowMs();
+  char researchCorrelation[64];
+  buildResearchCorrelation(researchCorrelation, sizeof(researchCorrelation), conditionsMetAtMs);
+  queueResearchMarker("return_finish", researchCorrelation, conditionsMetAtMs,
+    "return_conditions_met", returnSession.sessionId.c_str(), returnSession.lockerId);
 
   const uint8_t lockerId = returnSession.lockerId;
   const String uid = returnSession.lastDetectedUid.length() > 0
@@ -7875,6 +8201,8 @@ void updateReaderPresence(RfidReaderRuntime& runtime, const RfidScanResult& scan
         }
 
         runtime.lastTriggeredUid = runtime.stableUid;
+        researchMasterScanMs = researchNowMs();
+        buildResearchCorrelation(researchMasterCorrelation, sizeof(researchMasterCorrelation), researchMasterScanMs);
         setPendingMasterTag(runtime.stableUid);
         lastVerifiedUid = runtime.stableUid;
         lastVerifyStartedAtMs = now;
@@ -7922,6 +8250,12 @@ void updateReaderPresence(RfidReaderRuntime& runtime, const RfidScanResult& scan
 
   if (!runtime.isMaster) {
     markLockerStateChanged(runtime, now);
+    if (returnSession.active && runtime.lockerNumber == returnSession.lockerId
+        && runtime.stableUid == returnSession.expectedUid) {
+      returnSession.itemDetected = false;
+      returnSession.lastDetectedUid = "";
+      queueReturnProgress("item_removed", "", nullptr);
+    }
   } else {
     runtime.lastTriggeredUid = "";
     if (accessSelection.active) {
@@ -8012,7 +8346,12 @@ bool beginSecureRequest(HTTPClient& http, WiFiClientSecure& client, const char* 
     return false;
   }
 
-  client.setInsecure();
+  if (strlen(TLS_CA_CERT) == 0 || strlen(DEVICE_API_KEY) == 0) {
+    Serial.printf("Skipping %s: device key or TLS CA is not configured.\n", requestLabel);
+    return false;
+  }
+
+  client.setCACert(TLS_CA_CERT);
   client.setHandshakeTimeout(HTTP_TLS_HANDSHAKE_TIMEOUT_SECONDS);
 
   if (!http.begin(client, url)) {
@@ -8148,6 +8487,7 @@ void markLockerReportDirty(RfidReaderRuntime& runtime, unsigned long now) {
 }
 
 void markLockerStateChanged(RfidReaderRuntime& runtime, unsigned long now) {
+  const double detectedAtMs = researchNowMs();
   if (runtime.lockerNumber > 0 && runtime.lockerNumber <= LOCKER_COUNT) {
     const uint8_t index = runtime.lockerNumber - 1;
     uint32_t& version = lockerStateVersions[index];
@@ -8157,6 +8497,11 @@ void markLockerStateChanged(RfidReaderRuntime& runtime, unsigned long now) {
     }
     panelLockerLedStatusKnown[index] = false;
     panelLockerLedStatusVersions[index] = version;
+    char researchKey[40];
+    char correlation[64];
+    snprintf(researchKey, sizeof(researchKey), "%u:%lu", runtime.lockerNumber, static_cast<unsigned long>(version));
+    buildResearchCorrelation(correlation, sizeof(correlation), detectedAtMs);
+    queueResearchMarker("panel_update", correlation, detectedAtMs, "locker_changed", researchKey, runtime.lockerNumber);
   }
   nextDeviceStateBatchAttemptMs = 0;
   markLockerReportDirty(runtime, now);

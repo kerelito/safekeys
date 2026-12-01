@@ -6,10 +6,10 @@ const COMMAND_DELIVERABLE_STATUSES = ["pending", "delivered"];
 const DEFAULT_DEVICE_CONFIG = {
   heartbeatIntervalMs: 60000,
   deviceActionsPollIntervalMs: 8000,
-  lockPulseMs: 5000,
-  returnSessionTimeoutMs: 120000,
+  lockPulseMs: 500,
+  returnSessionTimeoutMs: Math.max(30000, Math.min(Number(process.env.RETURN_SESSION_TIMEOUT_MS) || 120000, 300000)),
   doorSensors: {
-    enabled: false
+    enabled: true
   },
   remoteLogging: {
     enabled: true,
@@ -86,19 +86,15 @@ function normalizeDeviceConfig(config = {}) {
   const diagnostics = typeof source.diagnostics === "object" && source.diagnostics !== null
     ? source.diagnostics
     : {};
-  const doorSensors = typeof source.doorSensors === "object" && source.doorSensors !== null
-    ? source.doorSensors
-    : {};
-
   const minLevel = normalizeString(remoteLogging.minLevel, defaultConfig.remoteLogging.minLevel).toLowerCase();
 
   return {
     heartbeatIntervalMs: clampNumber(source.heartbeatIntervalMs, defaultConfig.heartbeatIntervalMs, 10000, 600000),
     deviceActionsPollIntervalMs: clampNumber(source.deviceActionsPollIntervalMs, defaultConfig.deviceActionsPollIntervalMs, 2000, 120000),
-    lockPulseMs: clampNumber(source.lockPulseMs, defaultConfig.lockPulseMs, 100, 5000),
+    lockPulseMs: clampNumber(source.lockPulseMs, defaultConfig.lockPulseMs, 100, 500),
     returnSessionTimeoutMs: clampNumber(source.returnSessionTimeoutMs, defaultConfig.returnSessionTimeoutMs, 30000, 300000),
     doorSensors: {
-      enabled: normalizeBoolean(doorSensors.enabled, defaultConfig.doorSensors.enabled)
+      enabled: true
     },
     remoteLogging: {
       enabled: normalizeBoolean(remoteLogging.enabled, defaultConfig.remoteLogging.enabled),

@@ -1,15 +1,16 @@
 {
   "name": "locker-system",
-  "version": "1.0.0",
+  "version": "1.1.0-research.0",
   "description": "",
   "main": "server/index.js",
   "scripts": {
     "start": "node server/index.js",
     "test": "node --test",
+    "test:integration": "node scripts/check-research-integration.js",
     "check:device-ws": "node scripts/check-device-ws.js"
   },
   "engines": {
-    "node": "20.x"
+    "node": ">=20.19.0 <21"
   },
   "keywords": [],
   "author": "",
@@ -22,8 +23,12 @@
     "express": "^5.2.1",
     "express-session": "^1.19.0",
     "mongoose": "^9.5.0",
-    "nodemailer": "^8.0.5",
+    "nodemailer": "^10.6.1",
     "socket.io": "^4.8.3",
     "ws": "^8.20.0"
+  },
+  "devDependencies": {
+    "mongodb-memory-server": "^11.4.0",
+    "playwright-core": "^1.65.1"
   }
 }

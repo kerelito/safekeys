@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const {
+  canCompleteReturn,
   isReturnEligibleItem,
   mapReturnSession,
   normalizeRfidItemPayload,
@@ -51,11 +52,20 @@ test("rejects unsupported RFID item status values", () => {
   );
 });
 
-test("only checked out RFID items can start a return session", () => {
+test("checked out and interrupted RFID items can start a return session", () => {
   assert.equal(isReturnEligibleItem({ status: "CHECKED_OUT" }), true);
+  assert.equal(isReturnEligibleItem({ status: "RETURN_PENDING" }), true);
   assert.equal(isReturnEligibleItem({ status: "IN_LOCKER" }), false);
-  assert.equal(isReturnEligibleItem({ status: "RETURN_PENDING" }), false);
   assert.equal(isReturnEligibleItem({ status: "UNASSIGNED" }), false);
+});
+
+test("return completion requires matching UID, assigned locker and closed door", () => {
+  const session = { tagUid: "9A644335", detectedUid: "9A644335", assignedLocker: 2, detectedLocker: 2 };
+  assert.equal(canCompleteReturn(session, true), true);
+  assert.equal(canCompleteReturn(session, false), false);
+  assert.equal(canCompleteReturn({ ...session, detectedUid: null }, true), false);
+  assert.equal(canCompleteReturn({ ...session, detectedLocker: 1 }, true), false);
+  assert.equal(canCompleteReturn({}, true), false);
 });
 
 test("maps return sessions with active countdown and terminal duration", () => {

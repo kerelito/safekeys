@@ -99,14 +99,14 @@ test("normalizes remote device config with guarded ranges", () => {
     heartbeatIntervalMs: 1000,
     lockPulseMs: 9000,
     returnSessionTimeoutMs: 10000,
-    doorSensors: { enabled: true },
+    doorSensors: { enabled: false },
     remoteLogging: { enabled: false, minLevel: "WARN" },
     codeRateLimit: { maxFailures: 0, windowMs: 10, lockoutMs: 2000 },
     servicePanel: { enabled: false }
   });
 
   assert.equal(config.heartbeatIntervalMs, 10000);
-  assert.equal(config.lockPulseMs, 5000);
+  assert.equal(config.lockPulseMs, 500);
   assert.equal(config.returnSessionTimeoutMs, 30000);
   assert.equal(config.doorSensors.enabled, true);
   assert.equal(config.remoteLogging.enabled, false);
@@ -128,7 +128,7 @@ test("builds device config response for firmware", () => {
   assert.equal(response.ok, true);
   assert.equal(response.deviceId, "esp32-test");
   assert.equal(response.configVersion, 12);
-  assert.equal(response.config.lockPulseMs, 900);
+  assert.equal(response.config.lockPulseMs, 500);
 });
 
 test("normalizes device log and diagnostic payloads", () => {

@@ -171,7 +171,7 @@ const LOG_EVENT_PRESENTERS = {
   RETURN_MASTER_SCAN: log => ({ text: `Master RFID: skan zwrotu${formatLogItemLabel(log)}`, className: "log-info" }),
   RETURN_STARTED: log => ({ text: `Rozpoczęto zwrot S${log.locker}${formatLogItemLabel(log)}`, className: "log-info" }),
   RETURN_LOCKER_OPENED: log => ({ text: `Otwarta skrytka zwrotu S${log.locker}`, className: "log-info" }),
-  RETURN_LOCK_HELD: log => ({ text: `Zamek S${log.locker} trzymany dla zwrotu`, className: "log-warning" }),
+  RETURN_UNLOCK_REQUESTED: log => ({ text: `Zlecono impuls zamka S${log.locker} dla zwrotu`, className: "log-info" }),
   RETURN_ITEM_DETECTED: log => ({ text: `Wykryto przedmiot zwrotu S${log.locker}${formatLogItemLabel(log)}`, className: log.success === false ? "log-error" : "log-success" }),
   RETURN_DOOR_OPENED: log => ({ text: `Otwarte drzwi podczas zwrotu S${log.locker}`, className: "log-warning" }),
   RETURN_DOOR_CLOSED: log => ({ text: `Zamknięte drzwi podczas zwrotu S${log.locker}`, className: "log-success" }),
@@ -181,6 +181,8 @@ const LOG_EVENT_PRESENTERS = {
   RETURN_CANCELLED: log => ({ text: `Zwrot anulowany S${log.locker}${formatLogItemLabel(log)}`, className: "log-warning" }),
   RETURN_WRONG_ITEM: log => ({ text: `Niewłaściwy przedmiot w S${log.locker}${formatLogItemLabel(log)}`, className: "log-error" }),
   RETURN_WRONG_LOCKER: log => ({ text: `Przedmiot w złej skrytce S${log.locker}${formatLogItemLabel(log)}`, className: "log-error" }),
+  RETURN_UNCONFIRMED: log => ({ text: `Niepotwierdzony zwrot S${log.locker}${formatLogItemLabel(log)}`, className: "log-error" }),
+  RFID_UID_CONFLICT: log => ({ text: `Konflikt UID RFID ${log.tagId || ""}`.trim(), className: "log-error" }),
   RETURN_NO_ASSIGNED_LOCKER: log => ({ text: `Brak przypisanej skrytki${formatLogItemLabel(log)}`, className: "log-error" }),
   RETURN_ITEM_ALREADY_IN_LOCKER: log => ({ text: `Przedmiot już w skrytce${formatLogItemLabel(log)}`, className: "log-warning" }),
   RETURN_UNKNOWN_UID: log => ({ text: `Nieznany UID zwrotu ${log.tagId || ""}`.trim(), className: "log-error" }),
@@ -671,6 +673,11 @@ function connectSocket() {
   }
 
   socket = io(API, { withCredentials: true });
+  socket.on("research-marker", marker => researchReceiveMarker(marker));
+  socket.on("research-state-synced", async payload => {
+    await loadLockers();
+    researchObserveAfterPaint("sync", payload.correlationId);
+  });
 
   socket.on("new-log", async log => {
     if (hasActiveLogFilters()) {
@@ -724,10 +731,12 @@ function connectSocket() {
     }
     renderRfidItems();
     loadReturnSummary();
+    loadAlerts();
   });
   socket.on("return-session-changed", async session => {
     applyReturnSessionUpdate(session);
     renderReturns();
+    if (session?.status === "COMPLETED") researchObserveAfterPaint("return_finish", session.sessionId);
     await loadReturnSummary();
     await loadRemoteActions();
   });
@@ -740,6 +749,7 @@ function connectSocket() {
     } else {
       await loadLockers();
     }
+    if (status?.version != null) researchObserveAfterPaint("panel_update", `${status.locker}:${status.version}`);
     await loadAlerts();
 
     if (selectedLockerDetailsNumber && (!status?.locker || status.locker === selectedLockerDetailsNumber)) {
@@ -763,6 +773,15 @@ function connectSocket() {
   socket.on("connect", () => {
     renderSystemStatus();
     refreshSystemStatus();
+    if (isAuthenticated) {
+      Promise.allSettled([
+        loadLockers(),
+        loadRfidItems(),
+        loadReturns({ silent: true }),
+        loadReturnSummary(),
+        loadRemoteActions()
+      ]);
+    }
   });
   socket.on("system-status", payload => {
     systemStatusData = payload;
@@ -1180,6 +1199,7 @@ async function initializeDashboard() {
     loadReturns(),
     loadReturnSummary(),
     loadCurrentTagAssignment(),
+    loadResearch(),
     currentUser?.isMaster ? loadPanelUsers() : Promise.resolve()
   ]);
 }

@@ -469,6 +469,7 @@
             </div>
           </div>
         </div>
+
       </section>
 
       <section id="itemsPage" class="page">
@@ -692,6 +693,30 @@
             <div id="remoteActionsList" class="remote-actions-list"></div>
           </div>
         </div>
+        <div class="card research-panel" id="researchPanel">
+          <div class="section-header">
+            <div><h2>Badania prototypu</h2><p>Sesje i próby są zapisywane na serwerze. Wyniki fizyczne, symulowane i automatyczne mają odrębne oznaczenia.</p></div>
+            <button id="researchRefresh" class="secondary-button" type="button">Odśwież</button>
+          </div>
+          <div class="research-controls">
+            <label>Sesja <select id="researchSessionSelect"><option value="">Nowa sesja</option></select></label>
+            <label>Źródło <select id="researchSource"><option value="physical">Rzeczywisty prototyp</option><option value="simulation">Symulacja</option><option value="automated">Test automatyczny</option></select></label>
+            <label>Wersja firmware <input id="researchFirmware" placeholder="z heartbeat lub wpisz wersję"></label>
+            <label>Warunki badania <textarea id="researchConditions" rows="2" placeholder="Zasilanie, sieć, obciążenie, konfiguracja, miejsce"></textarea></label>
+          </div>
+          <div class="inline-actions"><button id="researchStart" type="button">Rozpocznij sesję</button><button id="researchFinish" class="secondary-button" type="button">Zakończ sesję</button><span id="researchSessionMeta"></span></div>
+          <div class="research-export"><button id="researchExportToggle" type="button" class="secondary-button" aria-expanded="false">Eksportuj wyniki badań</button><div id="researchExportOptions" class="inline-actions" hidden><button type="button" data-research-export="raw.csv">Surowe CSV</button><button type="button" data-research-export="statistics.csv">Statystyki CSV</button><button type="button" data-research-export="report.md">Raport Markdown</button><button type="button" data-research-export="chart.svg">Wykres SVG</button></div></div>
+          <h3>Testy funkcjonalne</h3>
+          <p>Wybierz scenariusz i rozpocznij próbę przed wykonaniem działania w zwykłym panelu lub na urządzeniu. Zdarzenia systemowe zostaną dołączone automatycznie. Wynik fizyczny potwierdź po obserwacji.</p>
+          <div id="researchScenarios" class="research-scenarios"></div>
+          <h3>Pomiary czasów reakcji</h3>
+          <p>Cel: co najmniej 10 <b>ważnych</b> prób każdego rodzaju. Podczas zwykłych operacji ESP32 i panel zapisują pomiary automatycznie. Przycisk „Rozpocznij próbę” pozwala przypisać następną operację do próby zaplanowanej przez operatora. Brakujące znaczniki pozostają w danych jako próby nieudane, przerwane lub nieważne.</p>
+          <div class="research-controls"><label>Operacja <select id="researchMetric"></select></label><button id="researchTimingStart" type="button">Rozpocznij próbę</button><span id="researchTimingPending"></span></div>
+          <div class="research-controls"><label>Status <select id="researchTimingStatus"><option value="failed">Nieudana</option><option value="interrupted">Przerwana</option><option value="invalid">Nieważna</option></select></label><label>Przyczyna <input id="researchTimingReason" placeholder="np. timeout, brak telemetrii"></label><button id="researchTimingClose" type="button">Zapisz wynik próby</button></div>
+          <h3>Pomiary elektryczne</h3>
+          <div class="research-controls"><label>Napięcie [V] <input id="researchVoltage" type="number" step="any" min="0"></label><label>Prąd [A] <input id="researchCurrent" type="number" step="any" min="0"></label><label>Miernik <input id="researchInstrument" placeholder="Model i zakres"></label><button id="researchElectricalSave" type="button">Zapisz pomiar</button></div>
+          <h3>Wyniki</h3><div id="researchSummary"></div><div id="researchDiagnostics"></div><div id="researchStats" class="research-table-wrap"></div><div id="researchChart" class="research-chart"></div><div id="researchTrials" class="research-table-wrap"></div>
+        </div>
       </section>
 
       <section id="panelUsersPage" class="page">
@@ -821,5 +846,6 @@
 <div id="toast" class="toast"></div>
 
 <script src="/app.js"></script>
+<script src="/research.js"></script>
 </body>
 </html>

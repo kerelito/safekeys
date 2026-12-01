@@ -652,6 +652,44 @@ const PanelUserSchema = new mongoose.Schema({
   }
 });
 
+const ResearchSessionSchema = new mongoose.Schema({
+  sessionId: { type: String, required: true, unique: true },
+  status: { type: String, enum: ["active", "completed"], default: "active" },
+  source: { type: String, enum: ["physical", "simulation", "automated"], required: true },
+  conditions: { type: String, default: "" },
+  operator: String,
+  serverVersion: String,
+  firmwareVersion: String,
+  programmedPulseMs: Number,
+  deviceConfigVersion: Number,
+  deviceSnapshot: { type: mongoose.Schema.Types.Mixed, default: {} },
+  startedAt: { type: Date, default: Date.now },
+  endedAt: Date
+}, { timestamps: true });
+ResearchSessionSchema.index({ source: 1, status: 1 }, { unique: true, partialFilterExpression: { source: "physical", status: "active" } });
+
+const ResearchTrialSchema = new mongoose.Schema({
+  trialId: { type: String, required: true, unique: true },
+  sessionId: { type: String, required: true, index: true },
+  kind: { type: String, enum: ["functional", "timing", "electrical", "diagnostic"], required: true },
+  scenarioId: String,
+  metricId: String,
+  source: { type: String, enum: ["physical", "simulation", "automated"], required: true },
+  status: { type: String, enum: ["pending", "passed", "failed", "inconclusive", "not_run", "valid", "interrupted", "invalid"], required: true },
+  reason: String,
+  observation: String,
+  physicalConfirmed: { type: Boolean, default: false },
+  operator: String,
+  correlationId: { type: String, required: true, unique: true },
+  durationMs: Number,
+  uncertaintyMs: Number,
+  clockBasis: String,
+  startedAt: Date,
+  endedAt: Date,
+  raw: { type: mongoose.Schema.Types.Mixed, default: {} }
+}, { timestamps: true });
+ResearchTrialSchema.index({ sessionId: 1, createdAt: 1 });
+
 const Code = mongoose.models.Code || mongoose.model("Code", CodeSchema);
 const Log = mongoose.models.Log || mongoose.model("Log", LogSchema);
 const Locker = mongoose.models.Locker || mongoose.model("Locker", LockerSchema);
@@ -663,6 +701,8 @@ const RfidUser = mongoose.models.RfidUser || mongoose.model("RfidUser", RfidUser
 const RfidItem = mongoose.models.RfidItem || mongoose.model("RfidItem", RfidItemSchema);
 const ReturnSession = mongoose.models.ReturnSession || mongoose.model("ReturnSession", ReturnSessionSchema);
 const PanelUser = mongoose.models.PanelUser || mongoose.model("PanelUser", PanelUserSchema);
+const ResearchSession = mongoose.models.ResearchSession || mongoose.model("ResearchSession", ResearchSessionSchema);
+const ResearchTrial = mongoose.models.ResearchTrial || mongoose.model("ResearchTrial", ResearchTrialSchema);
 
 module.exports = {
   Code,
@@ -675,5 +715,7 @@ module.exports = {
   ReturnSession,
   RfidUser,
   RfidItem,
-  PanelUser
+  PanelUser,
+  ResearchSession,
+  ResearchTrial
 };

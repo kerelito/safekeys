@@ -42,6 +42,7 @@ const {
   RETURN_ACTIVE_STATUSES,
   RETURN_ITEM_ACTIVE_STATUSES,
   RETURN_COMPLETION_STATUSES,
+  canCompleteReturn,
   isActiveReturnStatus,
   isReturnEligibleItem,
   mapReturnSession,
@@ -52,11 +53,7 @@ const MASTER_RFID_ITEM_TYPES = new Set(["klucz_master", "karta_master"]);
 const DEVICE_HEARTBEAT_TIMEOUT_MS = Number(process.env.DEVICE_HEARTBEAT_TIMEOUT_MS) || 180 * 1000;
 const DEVICE_COMMAND_REDELIVER_AFTER_MS = Number(process.env.DEVICE_COMMAND_REDELIVER_AFTER_MS) || 30 * 1000;
 const DEVICE_COMMAND_DELIVERY_LIMIT = Number(process.env.DEVICE_COMMAND_DELIVERY_LIMIT) || 20;
-const RETURN_SESSION_TIMEOUT_MS = Math.max(
-  30000,
-  Math.min(Number(process.env.RETURN_SESSION_TIMEOUT_MS) || 120000, 300000)
-);
-const ENABLE_DOOR_SENSORS = /^(1|true|yes|on)$/i.test(String(process.env.ENABLE_DOOR_SENSORS || "false"));
+const ENABLE_DOOR_SENSORS = true;
 const ACCESS_SELECTION_EVENTS = new Set([
   "access_selection_started",
   "access_selection_cancelled",
@@ -367,6 +364,8 @@ class LockerService extends EventEmitter {
       uptimeMs: this.deviceStatus.uptimeMs,
       freeHeap: this.deviceStatus.freeHeap,
       minFreeHeap: this.deviceStatus.minFreeHeap,
+      masterReaderPresent: this.deviceStatus.masterReaderPresent,
+      lockersWithTags: this.deviceStatus.lockersWithTags,
       transport: this.deviceStatus.transport,
       connectionId: this.deviceStatus.connectionId,
       bootId: this.deviceStatus.bootId,
@@ -1032,6 +1031,7 @@ class LockerService extends EventEmitter {
         detectedAt: item.hasTag ? now : null,
         source
       });
+      resolvedLockerState.version = incomingVersion;
 
       if (statusChanged || itemChanged || doorChanged) {
         const set = {
@@ -1171,6 +1171,10 @@ class LockerService extends EventEmitter {
 
     for (const event of lockerEvents) {
       this.emit("locker-status-changed", event);
+    }
+
+    if (forceFull && typeof payload.researchSyncCorrelation === "string" && payload.researchSyncCorrelation.length <= 120) {
+      this.emit("state-batch-processed", { deviceId, correlationId: payload.researchSyncCorrelation });
     }
 
     for (const observation of returnObservations) {
@@ -1402,6 +1406,9 @@ class LockerService extends EventEmitter {
   async createReturnSession(item, assignedLocker, context = {}) {
     assertValidLocker(assignedLocker);
 
+    const deviceConfig = await this.getDeviceConfig(context.deviceId || DEFAULT_DEVICE_ID);
+    const timeoutMs = deviceConfig.config.returnSessionTimeoutMs;
+
     const [activeForItem, activeForLocker, targetLocker] = await Promise.all([
       this.findActiveReturnSessionForItem(item._id),
       this.findActiveReturnSessionForLocker(assignedLocker),
@@ -1453,13 +1460,13 @@ class LockerService extends EventEmitter {
       assignedLocker,
       status: "PENDING",
       startedAt: now,
-      expiresAt: new Date(now.getTime() + RETURN_SESSION_TIMEOUT_MS),
+      expiresAt: new Date(now.getTime() + timeoutMs),
       sourceReader: context.sourceReader || "master-rfid",
       createdBy: context.actor || null,
       deviceId: context.deviceId || null,
       diagnostics: {
         requireDoorSensor: ENABLE_DOOR_SENSORS,
-        timeoutMs: RETURN_SESSION_TIMEOUT_MS,
+        timeoutMs,
         targetLockerSnapshot: targetLocker || null
       }
     });
@@ -1480,8 +1487,8 @@ class LockerService extends EventEmitter {
         tagUid: item.tagId,
         expectedUid: item.tagId,
         assignedLocker,
-        timeoutMs: RETURN_SESSION_TIMEOUT_MS,
-        holdLockUntilCompleted: true,
+        timeoutMs,
+        holdLockUntilCompleted: false,
         requireDoorSensor: ENABLE_DOOR_SENSORS
       }
     });
@@ -1496,10 +1503,7 @@ class LockerService extends EventEmitter {
     });
 
     await this.createReturnLog("RETURN_STARTED", session, context, { success: true });
-    await this.createReturnLog("RETURN_LOCKER_OPENED", session, context, { success: true });
-    if (ENABLE_DOOR_SENSORS) {
-      await this.createReturnLog("RETURN_LOCK_HELD", session, context, { success: true });
-    }
+    await this.createReturnLog("RETURN_UNLOCK_REQUESTED", session, context, { success: true });
 
     this.emitReturnSession("return.started", session);
     this.emitReturnSession("return.in_progress", session);
@@ -1520,6 +1524,10 @@ class LockerService extends EventEmitter {
 
     if (!isActiveReturnStatus(session.status)) {
       return mapReturnSession(session);
+    }
+
+    if (new Date(session.expiresAt).getTime() <= Date.now()) {
+      return this.failReturnSession(session.sessionId, "expired", context);
     }
 
     const event = normalizeString(payload.event, "progress");
@@ -1552,17 +1560,29 @@ class LockerService extends EventEmitter {
 
     if (event === "door_opened") {
       session.doorOpenedAt = session.doorOpenedAt || now;
+      session.doorClosed = false;
       await session.save();
       await this.createReturnLog("RETURN_DOOR_OPENED", session, context, { success: true });
       this.emitReturnSession("return.door_opened", session);
       return mapReturnSession(session);
     }
 
+    if (event === "item_removed") {
+      session.detectedUid = null;
+      session.detectedLocker = null;
+      await session.save();
+      this.emitReturnSession("return.item_removed", session);
+      return mapReturnSession(session);
+    }
+
     if (doorClosed === true) {
-      session.doorClosedAt = session.doorClosedAt || now;
+      const becameClosed = session.doorClosed !== true;
       session.doorClosed = true;
-      await this.createReturnLog("RETURN_DOOR_CLOSED", session, context, { success: true });
-      this.emitReturnSession("return.door_closed", session);
+      if (becameClosed) {
+        session.doorClosedAt = now;
+        await this.createReturnLog("RETURN_DOOR_CLOSED", session, context, { success: true });
+        this.emitReturnSession("return.door_closed", session);
+      }
     } else if (doorClosed === false) {
       session.doorClosed = false;
     }
@@ -1596,14 +1616,12 @@ class LockerService extends EventEmitter {
       return this.failReturnSession(session.sessionId, payload.reason || event, context);
     }
 
-    const hasExpectedItem = session.detectedUid === session.tagUid;
-    const hasDoorCondition = ENABLE_DOOR_SENSORS ? session.doorClosed === true : true;
-    if (hasExpectedItem && hasDoorCondition) {
+    if (canCompleteReturn(session, session.doorClosed)) {
       return this.completeReturnSession(session.sessionId, {
         locker,
         detectedUid: session.detectedUid,
         doorClosed: session.doorClosed === true,
-        rfidOnly: !ENABLE_DOOR_SENSORS
+        rfidOnly: false
       }, context);
     }
 
@@ -1632,7 +1650,7 @@ class LockerService extends EventEmitter {
       return this.failReturnSession(session.sessionId, "wrong_item", context);
     }
 
-    if (ENABLE_DOOR_SENSORS && doorClosed !== true) {
+    if (!canCompleteReturn({ ...session.toObject(), detectedUid, detectedLocker: locker }, doorClosed)) {
       await session.save();
       return mapReturnSession(session);
     }
@@ -1645,7 +1663,7 @@ class LockerService extends EventEmitter {
     session.detectedUid = detectedUid;
     session.detectedLocker = locker;
     session.doorClosed = doorClosed === true;
-    session.rfidOnly = payload.rfidOnly === true || !ENABLE_DOOR_SENSORS;
+    session.rfidOnly = false;
     await session.save();
 
     await this.updateRfidItemState(session.itemId, {
@@ -1694,10 +1712,17 @@ class LockerService extends EventEmitter {
     };
     await session.save();
 
+    if (session.commandId) {
+      await DeviceCommand.updateOne(
+        { _id: session.commandId, status: { $in: COMMAND_DELIVERABLE_STATUSES } },
+        { $set: { status: "failed", failedAt: session.failedAt, result: { success: false, message: normalizedReason } } }
+      );
+    }
+
     const conflictFailureReasons = ["wrong_item", "wrong_locker", "target_locker_contains_other_item"];
     const nextItemStatus = conflictFailureReasons.includes(normalizedReason)
       ? "CONFLICT"
-      : "RETURN_PENDING";
+      : "CHECKED_OUT";
     await this.updateRfidItemState(session.itemId, {
       status: nextItemStatus,
       conflictReason: normalizedReason
@@ -1821,9 +1846,19 @@ class LockerService extends EventEmitter {
     const doorClosed = typeof observation.isDoorClosed === "boolean" ? observation.isDoorClosed : null;
 
     if (!hasTag || !tagId) {
+      const activeSession = await this.findActiveReturnSessionForLocker(locker);
+      if (activeSession && activeSession.detectedUid) {
+        await this.handleReturnProgress({
+          sessionId: activeSession.sessionId,
+          locker,
+          event: "item_removed",
+          doorClosed
+        }, context);
+      }
       if (observation.previousTagId) {
         const previousItem = await RfidItem.findOne({ tagId: observation.previousTagId, active: true });
-        if (previousItem && !isMasterRfidItemType(previousItem.itemType) && previousItem.assignedLocker === locker) {
+        if (previousItem && !isMasterRfidItemType(previousItem.itemType) && previousItem.assignedLocker === locker
+            && !RETURN_ITEM_ACTIVE_STATUSES.includes(previousItem.status)) {
           await this.updateRfidItemState(previousItem._id, {
             status: "CHECKED_OUT",
             currentLocker: null,
@@ -1887,12 +1922,31 @@ class LockerService extends EventEmitter {
       return null;
     }
 
-    if (!RETURN_ITEM_ACTIVE_STATUSES.includes(item.status)) {
+    if (item.status === "IN_LOCKER") {
       await this.updateRfidItemState(item._id, {
         status: "IN_LOCKER",
         currentLocker: locker,
         lastDetectedAt: new Date(),
         conflictReason: null
+      });
+    } else if (["CHECKED_OUT", "RETURN_PENDING", "RETURN_IN_PROGRESS"].includes(item.status)) {
+      await this.updateRfidItemState(item._id, {
+        status: "CONFLICT",
+        currentLocker: locker,
+        lastDetectedAt: new Date(),
+        conflictReason: "unconfirmed_return"
+      });
+      await this.createLog({
+        event: "RETURN_UNCONFIRMED",
+        locker,
+        tagId: item.tagId,
+        itemName: item.name,
+        itemType: item.itemType,
+        itemKnown: true,
+        source: context.source || "device",
+        actor: context.actor || null,
+        success: false,
+        errorMessage: "Klucz jest w skrytce bez aktywnej sesji zwrotu."
       });
     }
 
@@ -2521,54 +2575,39 @@ class LockerService extends EventEmitter {
       return [];
     }
 
-    await this.markRemoteActionsDelivered(commands, {
+    const delivered = await this.markRemoteActionsDelivered(commands, {
       transport: context.transport || "unknown",
       deviceId: normalizeDeviceId(context.deviceId)
     });
 
-    return commands.map(mapCommandForDevice);
+    return delivered.map(mapCommandForDevice);
   }
 
   async markRemoteActionsDelivered(actions, context = {}) {
     const sentAt = new Date();
-    const ids = actions.map(action => action._id || action.id).filter(Boolean);
-    if (ids.length === 0) {
-      return;
-    }
-
-    await DeviceCommand.updateMany(
-      {
-        _id: { $in: ids },
-        status: { $in: COMMAND_DELIVERABLE_STATUSES }
-      },
-      {
-        $set: {
-          status: "delivered",
-          deliveredAt: sentAt,
-          lastDeliveryAt: sentAt
-        },
-        $inc: {
-          deliveryCount: 1
-        },
-        $push: {
-          deliveries: {
-            at: sentAt,
-            transport: context.transport || "unknown",
-            deviceId: context.deviceId || DEFAULT_DEVICE_ID
+    const delivered = [];
+    for (const action of actions) {
+      const updated = await DeviceCommand.findOneAndUpdate(
+        { _id: action._id || action.id, status: { $in: COMMAND_DELIVERABLE_STATUSES } },
+        {
+          $set: { status: "delivered", deliveredAt: sentAt, lastDeliveryAt: sentAt },
+          $inc: { deliveryCount: 1 },
+          $push: {
+            deliveries: {
+              at: sentAt,
+              transport: context.transport || "unknown",
+              deviceId: context.deviceId || DEFAULT_DEVICE_ID
+            }
           }
-        }
+        },
+        { returnDocument: "after" }
+      );
+      if (updated) {
+        delivered.push(updated);
+        this.emit("remote-action-updated", mapCommandForHistory(updated));
       }
-    );
-
-    actions.forEach(action => {
-      this.emit("remote-action-updated", {
-        ...mapCommandForHistory(action),
-        status: "delivered",
-        deliveredAt: sentAt,
-        lastDeliveryAt: sentAt,
-        deliveryCount: (action.deliveryCount || 0) + 1
-      });
-    });
+    }
+    return delivered;
   }
 
   async acknowledgeRemoteAction(actionId, payload = {}, context = {}) {
@@ -2917,9 +2956,9 @@ class LockerService extends EventEmitter {
       throw createHttpError(409, "Uzytkownik z tym tagiem RFID juz istnieje.");
     }
 
-    const existingMasterItem = await RfidItem.findOne({ tagId, itemType: { $in: [...MASTER_RFID_ITEM_TYPES] } });
-    if (existingMasterItem) {
-      throw createHttpError(409, "Ten UID jest juz przypisany jako administracyjny tag RFID.");
+    const existingItem = await RfidItem.findOne({ tagId });
+    if (existingItem) {
+      throw createHttpError(409, "Ten UID jest juz przypisany do przedmiotu RFID.");
     }
 
     const user = await RfidUser.create({
@@ -2957,9 +2996,9 @@ class LockerService extends EventEmitter {
       throw createHttpError(409, "Inny uzytkownik ma juz ten tag RFID.");
     }
 
-    const existingMasterItem = await RfidItem.findOne({ tagId, itemType: { $in: [...MASTER_RFID_ITEM_TYPES] } });
-    if (existingMasterItem) {
-      throw createHttpError(409, "Ten UID jest juz przypisany jako administracyjny tag RFID.");
+    const existingItem = await RfidItem.findOne({ tagId });
+    if (existingItem) {
+      throw createHttpError(409, "Ten UID jest juz przypisany do przedmiotu RFID.");
     }
 
     user.name = name;
@@ -3013,11 +3052,9 @@ class LockerService extends EventEmitter {
       throw createHttpError(409, "Przedmiot RFID z tym tagiem juz istnieje.");
     }
 
-    if (isMasterRfidItemType(itemType)) {
-      const existingUser = await RfidUser.findOne({ tagId });
-      if (existingUser) {
-        throw createHttpError(409, "Ten UID jest juz przypisany jako zwykly uzytkownik RFID.");
-      }
+    const existingUser = await RfidUser.findOne({ tagId });
+    if (existingUser) {
+      throw createHttpError(409, "Ten UID jest juz przypisany do uzytkownika RFID.");
     }
 
     const item = await RfidItem.create({
@@ -3069,11 +3106,9 @@ class LockerService extends EventEmitter {
       throw createHttpError(403, "Tylko użytkownik master może edytować tagi administracyjne RFID.");
     }
 
-    if (isMasterRfidItemType(itemType)) {
-      const existingUser = await RfidUser.findOne({ tagId });
-      if (existingUser) {
-        throw createHttpError(409, "Ten UID jest juz przypisany jako zwykly uzytkownik RFID.");
-      }
+    const existingUser = await RfidUser.findOne({ tagId });
+    if (existingUser) {
+      throw createHttpError(409, "Ten UID jest juz przypisany do uzytkownika RFID.");
     }
 
     const previousTagId = item.tagId;
@@ -3154,13 +3189,34 @@ class LockerService extends EventEmitter {
   async verifyRfidTag(tagId, context = {}) {
     const access = await this.resolveRfidAccess(tagId);
 
+    if (access.user && access.item?.itemKnown === true && access.isMaster !== true) {
+      await this.createLog({
+        event: "RFID_UID_CONFLICT",
+        tagId: assertValidTagId(tagId),
+        source: context.source || "master-rfid",
+        actor: context.actor || null,
+        success: false,
+        errorMessage: "UID jest jednocześnie przypisany do użytkownika i przedmiotu."
+      });
+      return {
+        valid: false,
+        item: access.item,
+        isMaster: false,
+        allowedLockers: [],
+        accessibleLockersMask: 0,
+        returnStarted: false,
+        returnError: "Niejednoznaczny UID RFID. Popraw przypisania w panelu."
+      };
+    }
+
     if (!access.valid) {
       if (access.item?.itemKnown === true && !isMasterRfidItemType(access.item.itemType)) {
         try {
           const returnSession = await this.startReturnByMasterScan(tagId, {
             source: context.source || "master-rfid",
             actor: context.actor || null,
-            sourceReader: "master-rfid"
+            sourceReader: "master-rfid",
+            deviceId: context.deviceId || DEFAULT_DEVICE_ID
           });
 
           return {

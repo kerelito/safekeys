@@ -14,6 +14,9 @@ const { DEVICE_PROTOCOL_VERSION } = require("./services/deviceProtocol");
 const { createEmailService } = require("./services/emailService");
 const { lockerService } = require("./services/lockerService");
 const { panelUserService } = require("./services/panelUserService");
+const researchService = require("./services/researchService");
+const researchTelemetry = require("./services/researchTelemetry");
+const { version: SERVER_VERSION } = require("../package.json");
 
 const app = express();
 app.use(cors());
@@ -48,6 +51,10 @@ if (!MONGODB_URI) {
 
 if (!SESSION_SECRET) {
   throw new Error("Brakuje zmiennej środowiskowej SESSION_SECRET.");
+}
+
+if (IS_PRODUCTION && !DEVICE_API_KEY) {
+  throw new Error("Brakuje zmiennej środowiskowej DEVICE_API_KEY w trybie produkcyjnym.");
 }
 
 if (IS_PRODUCTION) {
@@ -195,14 +202,15 @@ function buildSystemStatus() {
 }
 
 async function buildOperationalAlerts() {
-  const [lockers, activeCodes, invalidLogs] = await Promise.all([
+  const [lockers, activeCodes, invalidLogs, rfidItems] = await Promise.all([
     lockerService.getLockers(),
     lockerService.getActiveCodes(),
     lockerService.getLogs({
       event: "INVALID_CODE",
       from: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
       limit: 8
-    })
+    }),
+    lockerService.getRfidItems()
   ]);
   const status = buildSystemStatus();
   const alerts = [];
@@ -241,6 +249,18 @@ async function buildOperationalAlerts() {
           locker.isDoorClosed ? "drzwiczki zamknięte" : "drzwiczki otwarte"
         ].join(", "),
         action: "Zweryfikuj fizyczny stan skrytki."
+      });
+    });
+
+  rfidItems
+    .filter(item => item.active !== false && item.status === "CONFLICT")
+    .forEach(item => {
+      alerts.push({
+        id: `rfid-conflict-${item._id}`,
+        severity: "critical",
+        title: `Konflikt przedmiotu: ${item.name}`,
+        detail: `Stan: ${item.conflictReason || "nieokreślony"}; skrytka: ${item.currentLocker || "brak"}.`,
+        action: "Sprawdź przedmiot i historię zwrotu."
       });
     });
 
@@ -312,6 +332,7 @@ if (emailService.isEnabled()) {
 
 lockerService.on("log", log => {
   io.emit("new-log", log);
+  researchService.recordEvidence("log", log).catch(error => console.error("Research evidence:", error));
 });
 
 lockerService.on("logs-cleared", () => {
@@ -324,6 +345,7 @@ lockerService.on("remote-action-queued", action => {
 
 lockerService.on("remote-action-updated", action => {
   io.emit("remote-action-updated", action);
+  researchService.recordEvidence("command", action).catch(error => console.error("Research evidence:", error));
 });
 
 lockerService.on("active-codes-changed", () => {
@@ -332,7 +354,9 @@ lockerService.on("active-codes-changed", () => {
 
 lockerService.on("locker-status-changed", status => {
   io.emit("locker-status-changed", status);
+  researchService.recordEvidence("locker", status).catch(error => console.error("Research evidence:", error));
 });
+lockerService.on("state-batch-processed", payload => io.emit("research-state-synced", payload));
 
 lockerService.on("rfid-tag-assignment-updated", assignment => {
   io.emit("rfid-tag-assignment-updated", assignment);
@@ -347,6 +371,7 @@ lockerService.on("rfid-item-changed", item => {
   "return.started",
   "return.in_progress",
   "return.item_detected",
+  "return.item_removed",
   "return.door_opened",
   "return.door_closed",
   "return.completed",
@@ -359,6 +384,7 @@ lockerService.on("rfid-item-changed", item => {
 });
 
 lockerService.on("device-status-changed", ({ status, wasConnected }) => {
+  researchService.recordEvidence("device-status", status).catch(error => console.error("Research evidence:", error));
   const now = Date.now();
   if (!status.connected || !wasConnected || now - lastDeviceStatusBroadcastMs >= DEVICE_STATUS_BROADCAST_INTERVAL_MS) {
     io.emit("system-status", buildSystemStatus());
@@ -371,6 +397,20 @@ lockerService.on("device-config-updated", config => {
 });
 
 app.use(express.static(PUBLIC_DIR));
+
+app.use((req, res, next) => {
+  if (!/^\/(verify-code|verify-tag|device\/(heartbeat|sync|return-progress|actions\/ack|actions))$/.test(req.path)) return next();
+  const started = process.hrtime.bigint();
+  res.on("finish", () => {
+    researchService.recordEvidence("server-request", {
+      path: req.path, method: req.method, statusCode: res.statusCode,
+      correlationId: req.body?.requestId || req.body?.messageId || req.body?.actionId || null,
+      processingMs: Number(process.hrtime.bigint() - started) / 1e6,
+      clockBasis: "server-monotonic"
+    }).catch(error => console.error("Research request evidence:", error));
+  });
+  next();
+});
 
 app.get("/", (req, res) => {
   res.sendFile(path.join(PUBLIC_DIR, "index.html"));
@@ -450,8 +490,61 @@ app.use([
   "/alerts",
   "/export/backup",
   "/device/config/admin",
-  "/device/actions/history"
+  "/device/actions/history",
+  "/research"
 ], requireAuth);
+
+app.use("/research", (req, res, next) => req.method === "GET" ? next() : mutationRateLimit(req, res, next));
+
+app.get("/research/sessions", asyncHandler(async (req, res) => {
+  const { ResearchSession } = require("./models");
+  res.json(await ResearchSession.find().sort({ startedAt: -1 }).lean());
+}));
+app.post("/research/sessions", requireRoles("master", "admin", "operator"), asyncHandler(async (req, res) => {
+  const device = getEsp32Status();
+  const config = await lockerService.getDeviceConfig(device.deviceId);
+  res.status(201).json(await researchService.startSession(req.body, getSessionActor(req), device, SERVER_VERSION, config));
+}));
+app.get("/research/sessions/:id", asyncHandler(async (req, res) => res.json(await researchService.detail(req.params.id))));
+app.post("/research/sessions/:id/finish", requireRoles("master", "admin", "operator"), asyncHandler(async (req, res) => {
+  res.json(await researchService.finishSession(req.params.id));
+}));
+app.post("/research/sessions/:id/trials", requireRoles("master", "admin", "operator"), asyncHandler(async (req, res) => {
+  res.status(201).json(await researchService.createTrial(req.params.id, { ...req.body, deviceSnapshot: getEsp32Status() }, getSessionActor(req)));
+}));
+app.patch("/research/sessions/:id/trials/:trialId", requireRoles("master", "admin", "operator"), asyncHandler(async (req, res) => {
+  res.json(await researchService.updateTrial(req.params.id, req.params.trialId, req.body, getSessionActor(req)));
+}));
+app.get("/research/sessions/:id/export/:format", asyncHandler(async (req, res) => {
+  const file = researchService.exportData(await researchService.detail(req.params.id), req.params.format);
+  res.set("Content-Type", `${file.type}; charset=utf-8`);
+  res.set("Content-Disposition", `attachment; filename="safekeys-${req.params.id}-${req.params.format}"`);
+  res.send(file.body);
+}));
+app.post("/research/browser-marker", requireRoles("master", "admin", "operator"), asyncHandler(async (req, res) => {
+  res.json(await researchTelemetry.browserMarker(req.body, getSessionActor(req)));
+}));
+app.post("/research/browser-clock", requireRoles("master", "admin", "operator"), asyncHandler(async (req, res) => {
+  res.json(await researchTelemetry.browserClock(req.body, getSessionActor(req)));
+}));
+
+app.post("/device/research/sessions/:id/trials/:trialId/sample", requireDeviceKey, asyncHandler(async (req, res) => {
+  res.json(await researchService.deviceSample(req.params.id, req.params.trialId, req.body, req.body.deviceId));
+}));
+app.get("/device/research/active", requireDeviceKey, asyncHandler(async (req, res) => {
+  res.json(await researchService.activeDeviceTrials(req.query.deviceId || req.get("x-device-id")));
+}));
+app.post("/device/research/measurement", requireDeviceKey, asyncHandler(async (req, res) => {
+  res.json(await researchTelemetry.deviceMeasurement(req.body, req.body.deviceId, getEsp32Status().bootId));
+}));
+app.post("/device/research/marker", requireDeviceKey, asyncHandler(async (req, res) => {
+  const marker = await researchTelemetry.deviceMarker(req.body, req.body.deviceId, getEsp32Status().bootId);
+  if (marker.accepted && !marker.duplicate) io.emit("research-marker", marker);
+  res.json(marker);
+}));
+app.post("/device/research/clock", requireDeviceKey, asyncHandler(async (req, res) => {
+  res.json(await researchTelemetry.deviceClock(req.body, req.body.deviceId));
+}));
 
 app.use([
   "/generate-code",
@@ -938,6 +1031,13 @@ async function startServer() {
     console.log("Połączono z MongoDB ✅");
     await lockerService.hydrateRuntimeState();
     await panelUserService.ensureSeededFromEnv();
+
+    setInterval(() => {
+      lockerService.expireReturnSessions({ source: "system", actor: "return-expirer" })
+        .catch(error => console.error("Nie udało się wygasić sesji zwrotu.", error));
+    }, 5000);
+    setInterval(() => researchTelemetry.expirePending()
+      .catch(error => console.error("Nie udało się zamknąć niedokończonych prób badawczych.", error)), 30000);
 
     server.listen(PORT, HOST, () => {
       console.log(`Server działa na ${HOST}:${PORT}`);

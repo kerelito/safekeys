@@ -7,6 +7,22 @@
 #include <Adafruit_NeoPixel.h>
 #include <PCF8574.h>
 
+#if __has_include("secrets.h")
+#include "secrets.h"
+#endif
+#ifndef SAFEKEYS_WIFI_SSID
+#define SAFEKEYS_WIFI_SSID ""
+#endif
+#ifndef SAFEKEYS_WIFI_PASSWORD
+#define SAFEKEYS_WIFI_PASSWORD ""
+#endif
+#ifndef SAFEKEYS_DEVICE_API_KEY
+#define SAFEKEYS_DEVICE_API_KEY ""
+#endif
+#ifndef SAFEKEYS_TLS_CA_CERT
+#define SAFEKEYS_TLS_CA_CERT ""
+#endif
+
 /*
   SafeKeys ESP32 - wariant v2
 
@@ -26,11 +42,11 @@
     * czujnik domknięcia zamka
 */
 
-static const char* WIFI_SSID = "TP-Link_70FC";
-static const char* WIFI_PASSWORD = "13793814";
+static const char* WIFI_SSID = SAFEKEYS_WIFI_SSID;
+static const char* WIFI_PASSWORD = SAFEKEYS_WIFI_PASSWORD;
 
 static const char* API_BASE_URL = "https://www.safekeys.pl";
-static const char* DEVICE_API_KEY = "9f0c2a7e8b6d4f1a0c3e5b789abc1234567890abcdef1234567890abcdefabcd";
+static const char* DEVICE_API_KEY = SAFEKEYS_DEVICE_API_KEY;
 
 #ifdef LED_BUILTIN
 static const uint8_t STATUS_LED_PIN = LED_BUILTIN;
@@ -199,7 +215,7 @@ void setup() {
 
   configureLockerInputs();
 
-  secureClient.setInsecure();
+  secureClient.setCACert(SAFEKEYS_TLS_CA_CERT);
 
   Serial.println();
   Serial.println("=== SafeKeys ESP32 v2 ===");

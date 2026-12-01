@@ -37,6 +37,8 @@ function assertValidLocker(locker) {
   if (!Number.isInteger(locker) || !ALLOWED_LOCKERS.includes(locker)) {
     throw createHttpError(400, "Nieprawidłowy numer skrytki.");
   }
+
+  return locker;
 }
 
 function assertValidHours(hours) {
